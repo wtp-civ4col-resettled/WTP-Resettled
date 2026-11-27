@@ -2055,6 +2055,12 @@ Viel Spass![NEWLINE]
 		<Russian>Автоматический импорт для рынка: кнопка в окне импорта/экспорта колонии включает его. Колония тогда импортирует каждый товар, который требует её внутренний рынок, уровни следуют за спросом (обновление каждые 5 ходов); товары, заданные на экспорт, не затрагиваются.</Russian>
 	</TEXT>
 	<TEXT>
+		<Tag>TXT_KEY_HINT_INTERFACE_99</Tag>
+		<English>Canals let coastal ships cross land; a canal can be upgraded to a Deep Canal for lake ships (sloops, schooners...). In a chain every further canal costs more, at most 4 times. Pioneers irrigate desert beside canals only if the chain is connected to fresh water.</English>
+		<German>Kanäle lassen Küstenschiffe Land überqueren; ein Kanal kann zum Tiefen Kanal für Seeschiffe (Schaluppen, Schoner ...) ausgebaut werden. In einer Kette wird jeder weitere Kanal teurer, höchstens 4-fach. Pioniere bewässern Wüste neben Kanälen nur, wenn die Kette an Süßwasser hängt.</German>
+		<Russian>Каналы позволяют прибрежным судам пересекать сушу; канал можно улучшить до глубокого — для озёрных судов (шлюпов, шхун...). В цепи каждый следующий канал дороже, но не более чем в 4 раза. Пионеры орошают пустыню рядом с каналами, только если цепь соединена с пресной водой.</Russian>
+	</TEXT>
+	<TEXT>
 		<Tag>TXT_KEY_HINT_INTERFACE_100</Tag>
 		<English>Siege: a stack of at least 4 soldiers beside an enemy colony can Besiege it if they are at least as strong as the defenders. The land around the city then produces nothing, its defense drops each turn and no land units can enter or leave.</English>
 		<German>Belagerung: Ein Stapel aus mindestens 4 Soldaten neben einer feindlichen Kolonie kann sie Belagern, wenn er mindestens so stark ist wie die Verteidiger. Das Land um die Stadt erzeugt dann nichts, ihre Verteidigung sinkt jede Runde und keine Landeinheiten kommen hinein oder hinaus.</German>
