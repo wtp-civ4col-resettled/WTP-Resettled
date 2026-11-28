@@ -1983,10 +1983,40 @@ Viel Spass![NEWLINE]
 		<Russian>Вложенные подсказки: [COLOR:140:255:40:255]&lt; X &gt;[COLOR_REVERT] замораживает показанную подсказку. Правый щелчок по строке открывает Колопедию, подсказка этой строки появляется рядом (снова [COLOR:140:255:40:255]&lt; X &gt;[COLOR_REVERT] — заморозить). [COLOR:140:255:40:255]&lt; ESC &gt;[COLOR_REVERT] размораживает последнюю, удержание [COLOR:140:255:40:255]&lt; X &gt;[COLOR_REVERT] закрывает все, [COLOR:140:255:40:255]&lt; SHIFT + X &gt;[COLOR_REVERT] выстраивает их друг под другом.</Russian>
 	</TEXT>
 	<TEXT>
+		<Tag>TXT_KEY_HINT_INTERFACE_71</Tag>
+		<English>Hold down [COLOR:140:255:40:255]&lt; SHIFT &gt;[COLOR_REVERT] while you click the button Load goods: all free slots of the ship are filled at once with goods of the colony, the most valuable first (food and trade goods are not loaded).</English>
+		<German>Halten Sie [COLOR:140:255:40:255]&lt; SHIFT &gt;[COLOR_REVERT] gedrückt, während Sie auf die Schaltfläche Waren laden klicken: alle freien Plätze des Schiffs werden sofort mit Waren der Kolonie gefüllt, die wertvollsten zuerst (Nahrung und Handelswaren werden nicht geladen).</German>
+		<Russian>Удерживайте [COLOR:140:255:40:255]&lt; SHIFT &gt;[COLOR_REVERT] и нажмите кнопку «Погрузить товары»: все свободные места на корабле сразу заполняются товарами колонии, сначала самыми ценными (еда и торговые товары не грузятся).</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_HINT_INTERFACE_72</Tag>
+		<English>[COLOR:140:255:40:255]&lt; SHIFT &gt;[COLOR_REVERT] + click on Unload all (or [COLOR:140:255:40:255]&lt; CTRL + SHIFT + U &gt;[COLOR_REVERT]) unloads all transports on the tile at once, not only the selected one. [COLOR:140:255:40:255]&lt; SHIFT + U &gt;[COLOR_REVERT] alone unloads the selected transport only.</English>
+		<German>[COLOR:140:255:40:255]&lt; SHIFT &gt;[COLOR_REVERT] + Klick auf Alles entladen (oder [COLOR:140:255:40:255]&lt; STRG + SHIFT + U &gt;[COLOR_REVERT]) entlädt alle Transporter auf dem Feld auf einmal, nicht nur den ausgewählten. [COLOR:140:255:40:255]&lt; SHIFT + U &gt;[COLOR_REVERT] allein entlädt nur den ausgewählten Transporter.</German>
+		<Russian>[COLOR:140:255:40:255]&lt; SHIFT &gt;[COLOR_REVERT] + щелчок по «Выгрузить всё» (или [COLOR:140:255:40:255]&lt; CTRL + SHIFT + U &gt;[COLOR_REVERT]) выгружает сразу все транспорты на клетке, а не только выбранный. [COLOR:140:255:40:255]&lt; SHIFT + U &gt;[COLOR_REVERT] выгружает только выбранный транспорт.</Russian>
+	</TEXT>
+	<TEXT>
 		<Tag>TXT_KEY_HINT_INTERFACE_73</Tag>
 		<English>Hold [COLOR:140:255:40:255]&lt; SHIFT &gt;[COLOR_REVERT] while you move goods between colony, ship, Europe, Africa or Port Royal: a window opens to choose the amount. [COLOR:140:255:40:255]&lt; SHIFT &gt;[COLOR_REVERT] + double click on a good fills the whole hold of the selected ship with it, as far as the stock or the gold is enough.</English>
 		<German>Halten Sie [COLOR:140:255:40:255]&lt; SHIFT &gt;[COLOR_REVERT] beim Verschieben von Waren zwischen Kolonie, Schiff, Europa, Afrika oder Port Royal: Ein Fenster zur Mengenwahl öffnet sich. [COLOR:140:255:40:255]&lt; SHIFT &gt;[COLOR_REVERT] + Doppelklick auf eine Ware füllt den ganzen Laderaum des gewählten Schiffs damit, soweit Bestand oder Gold reichen.</German>
 		<Russian>Удерживайте [COLOR:140:255:40:255]&lt; SHIFT &gt;[COLOR_REVERT] при перемещении товаров между колонией, кораблём, Европой, Африкой или Порт-Роялем: открывается окно выбора количества. [COLOR:140:255:40:255]&lt; SHIFT &gt;[COLOR_REVERT] + двойной щелчок по товару заполняет им весь трюм выбранного корабля, пока хватает запаса или золота.</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_HINT_INTERFACE_74</Tag>
+		<English>[COLOR:140:255:40:255]&lt; SHIFT &gt;[COLOR_REVERT] + click on Sell all in Europe, Africa or Port Royal sells the goods of all ships in the port, not only of the selected ship.</English>
+		<German>[COLOR:140:255:40:255]&lt; SHIFT &gt;[COLOR_REVERT] + Klick auf Alles verkaufen in Europa, Afrika oder Port Royal verkauft die Waren aller Schiffe im Hafen, nicht nur des ausgewählten Schiffs.</German>
+		<Russian>[COLOR:140:255:40:255]&lt; SHIFT &gt;[COLOR_REVERT] + щелчок по «Продать всё» в Европе, Африке или Порт-Рояле продаёт товары со всех кораблей в порту, а не только с выбранного.</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_HINT_INTERFACE_75</Tag>
+		<English>[COLOR:140:255:40:255]&lt; SHIFT &gt;[COLOR_REVERT] + click on a sail button of the harbour sends every ship of the port that can reach the chosen port. A ring around the button marks a port where you have a ship.</English>
+		<German>[COLOR:140:255:40:255]&lt; SHIFT &gt;[COLOR_REVERT] + Klick auf eine Segel-Schaltfläche im Hafen schickt jedes Schiff des Hafens los, das den gewählten Hafen erreichen kann. Ein Ring um die Schaltfläche zeigt einen Hafen, in dem Sie ein Schiff haben.</German>
+		<Russian>[COLOR:140:255:40:255]&lt; SHIFT &gt;[COLOR_REVERT] + щелчок по кнопке отплытия в порту отправляет все корабли порта, которые могут достичь выбранного порта. Кольцо вокруг кнопки отмечает порт, где у вас есть корабль.</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_HINT_INTERFACE_76</Tag>
+		<English>[COLOR:140:255:40:255]&lt; SHIFT &gt;[COLOR_REVERT] + click on a specialty in the window that asks for the specialty of a graduated student: all other students of this colony that wait for their specialty get it too, as far as your gold is enough.</English>
+		<German>[COLOR:140:255:40:255]&lt; SHIFT &gt;[COLOR_REVERT] + Klick auf eine Spezialisierung im Fenster, das nach der Spezialisierung eines ausgelernten Studenten fragt: Alle anderen Studenten dieser Kolonie, die auf ihre Spezialisierung warten, erhalten sie ebenfalls, soweit Ihr Gold reicht.</German>
+		<Russian>[COLOR:140:255:40:255]&lt; SHIFT &gt;[COLOR_REVERT] + щелчок по специальности в окне выбора специальности выпускника: все остальные студенты этой колонии, ожидающие специальности, получают её тоже, пока хватает золота.</Russian>
 	</TEXT>
 	<TEXT>
 		<Tag>TXT_KEY_HINT_INTERFACE_77</Tag>
