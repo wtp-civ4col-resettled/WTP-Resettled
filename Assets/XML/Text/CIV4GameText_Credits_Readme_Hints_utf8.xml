@@ -1971,6 +1971,12 @@ Viel Spass![NEWLINE]
 		<Hungarian>A [COLOR:140:255:40:255]&lt; CTRL + H &gt;[COLOR_REVERT] billentyűkombinációval kiválaszthatod az összes sebesült egységet egy mezőn.</Hungarian>
 	</TEXT>
 	<TEXT>
+		<Tag>TXT_KEY_HINT_INTERFACE_73</Tag>
+		<English>Hold [COLOR:140:255:40:255]&lt; SHIFT &gt;[COLOR_REVERT] while you move goods between colony, ship, Europe, Africa or Port Royal: a window opens to choose the amount. [COLOR:140:255:40:255]&lt; SHIFT &gt;[COLOR_REVERT] + double click on a good fills the whole hold of the selected ship with it, as far as the stock or the gold is enough.</English>
+		<German>Halten Sie [COLOR:140:255:40:255]&lt; SHIFT &gt;[COLOR_REVERT] beim Verschieben von Waren zwischen Kolonie, Schiff, Europa, Afrika oder Port Royal: Ein Fenster zur Mengenwahl öffnet sich. [COLOR:140:255:40:255]&lt; SHIFT &gt;[COLOR_REVERT] + Doppelklick auf eine Ware füllt den ganzen Laderaum des gewählten Schiffs damit, soweit Bestand oder Gold reichen.</German>
+		<Russian>Удерживайте [COLOR:140:255:40:255]&lt; SHIFT &gt;[COLOR_REVERT] при перемещении товаров между колонией, кораблём, Европой, Африкой или Порт-Роялем: открывается окно выбора количества. [COLOR:140:255:40:255]&lt; SHIFT &gt;[COLOR_REVERT] + двойной щелчок по товару заполняет им весь трюм выбранного корабля, пока хватает запаса или золота.</Russian>
+	</TEXT>
+	<TEXT>
 		<Tag>TXT_KEY_HINT_INTERFACE_82</Tag>
 		<English>Patrol: a military unit or warship set to Patrol guards the area within 10 plots of where it is. It hunts runaway slaves, criminals, hostile natives, wild animals, pirates and enemies at war outside their borders, attacks only with less than 5%% risk of being destroyed and below 95%% strength heals first in the nearest colony.</English>
 		<German>Patrouille: Eine Militäreinheit oder ein Kriegsschiff auf Patrouille bewacht das Gebiet im Umkreis von 10 Feldern. Sie jagt entlaufene Sklaven, Kriminelle, feindliche Eingeborene, wilde Tiere, Piraten und Kriegsgegner außerhalb ihrer Grenzen, greift nur bei unter 5%% Vernichtungsrisiko an und heilt unter 95%% Stärke zuerst in der nächsten Kolonie.</German>
