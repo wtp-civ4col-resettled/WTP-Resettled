@@ -225,6 +225,60 @@
 		<Hungarian>Település megvizsgálása</Hungarian>
 	</TEXT>
 	<TEXT>
+		<Tag>TXT_KEY_WTP_WAYPOINT_HEADER</Tag>
+		<English>Waypoint for units from %s1_Village: choose the destination</English>
+		<German>Wegpunkt für Einheiten aus %s1_Village: Ziel wählen</German>
+		<Russian>Путевая точка для юнитов из %s1_Village: выберите место назначения</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_WTP_TURNTIME_TEXT</Tag>
+		<English>ttm: %s1</English>
+		<German>ttm: %s1</German>
+		<Russian>ttm: %s1</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_WTP_WAYPOINT_CONFIRM</Tag>
+		<English>%s1_Unit in %s2_City: go to the waypoint %s3_Target?</English>
+		<German>%s1_Unit in %s2_City: zum Wegpunkt %s3_Target schicken?</German>
+		<Russian>%s1_Unit в %s2_City: отправить к путевой точке %s3_Target?</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_WTP_WAYPOINT_HEADER_CITY</Tag>
+		<English>Waypoint for colonists born in %s1_City: choose the destination</English>
+		<German>Wegpunkt für in %s1_City geborene Siedler: Ziel wählen</German>
+		<Russian>Путевая точка для колонистов, рождённых в %s1_City: выберите место назначения</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_WTP_WAYPOINT_REMOVE</Tag>
+		<English>Remove waypoint</English>
+		<German>Wegpunkt entfernen</German>
+		<Russian>Удалить путевую точку</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_WTP_WAYPOINT_UNIT_SENT</Tag>
+		<English>[COLOR_YELLOW]%s1_Unit[COLOR_REVERT] is on its way to %s2_City (waypoint), about %d3 turns.</English>
+		<German>[COLOR_YELLOW]%s1_Unit[COLOR_REVERT] ist auf dem Weg nach %s2_City (Wegpunkt), voraussichtlich %d3 Runden.</German>
+		<Russian>[COLOR_YELLOW]%s1_Unit[COLOR_REVERT] направляется в %s2_City (путевая точка), ходов в пути: около %d3.</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_WTP_WAYPOINT_UNIT_SENT_NOPATH</Tag>
+		<English>[COLOR_YELLOW]%s1_Unit[COLOR_REVERT] is on its way to %s2_City (waypoint).</English>
+		<German>[COLOR_YELLOW]%s1_Unit[COLOR_REVERT] ist auf dem Weg nach %s2_City (Wegpunkt).</German>
+		<Russian>[COLOR_YELLOW]%s1_Unit[COLOR_REVERT] направляется в %s2_City (путевая точка).</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_WTP_WAYPOINT_COLUMN</Tag>
+		<English>Waypoint</English>
+		<German>Wegpunkt</German>
+		<Russian>Путевая точка</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_WTP_WAYPOINT_BANNER</Tag>
+		<English> [ICON_MOVES]</English>
+		<German> [ICON_MOVES]</German>
+		<Russian> [ICON_MOVES]</Russian>
+	</TEXT>
+	<TEXT>
 		<Tag>TXT_KEY_SETTLE_NEW_CITY_NAME</Tag>
 		<English>Settlement name :</English>
 		<Portuguese>Nome da colônia:</Portuguese>
