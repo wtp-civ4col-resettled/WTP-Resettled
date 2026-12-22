@@ -1789,6 +1789,12 @@
 		<Russian>[COLOR_YELLOW]Пути пока нет, ждёт (автоматических транспортов: %d1, мест посадки: %d2, мест высадки: %d3; со свободным местом и путём к месту посадки: %d4, с морским путём к месту высадки: %d5)[COLOR_REVERT]</Russian>
 	</TEXT>
 	<TEXT>
+		<Tag>TXT_KEY_WTP_AUTOPLAY_INTERRUPTED</Tag>
+		<English>Autoplay interrupted (Escape held): you take over again after this turn.</English>
+		<German>Autoplay unterbrochen (Esc gehalten): Du übernimmst nach dieser Runde wieder.</German>
+		<Russian>Автоигра прервана (удержание Esc): после этого хода управление вернётся к вам.</Russian>
+	</TEXT>
+	<TEXT>
 		<Tag>TXT_KEY_LBD_VETERAN_BY_MILITARY_SERVICE</Tag>
 		<English>[COLOR_POSITIVE_TEXT]A free colonist has survived enough combat to now be a %s1_expert[COLOR_REVERT]</English>
 		<Portuguese>[COLOR_POSITIVE_TEXT]Um colono livre sobreviveu a combates suficientes para agora ser um %s1_expert[COLOR_REVERT]</Portuguese>
@@ -2397,6 +2403,12 @@
 		<German>Zielsiedlung wählen</German>
 		<Russian>Выберите пункт назначения</Russian>
 		<Hungarian>Úticél kiválasztása</Hungarian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_WTP_RAW_MISSING_FOR_FULL_PRODUCTION</Tag>
+		<English>[ICON_BULLET][COLOR_WARNING_TEXT]%D1%F2[COLOR_REVERT] [COLOR_YELLOW]missing for the full production[COLOR_REVERT]</English>
+		<German>[ICON_BULLET][COLOR_WARNING_TEXT]%D1%F2[COLOR_REVERT] [COLOR_YELLOW]fehlen für die volle Produktion[COLOR_REVERT]</German>
+		<Russian>[ICON_BULLET][COLOR_WARNING_TEXT]%D1%F2[COLOR_REVERT] [COLOR_YELLOW]не хватает для полного производства[COLOR_REVERT]</Russian>
 	</TEXT>
 	<TEXT>
 		<Tag>TXT_KEY_COMMAND_GOTO_MENU_SELECTION</Tag>
@@ -3375,7 +3387,18 @@
 		<Russian>Испанским</Russian>
 		<Hungarian>Spanyol Királyi:Spanyol Királyi</Hungarian>
 	</TEXT>
+	<TEXT>
 		<Tag>TXT_KEY_WTP_EDUCATION_ASK_LATER</Tag>
+		<English>Ask me again at the end of the turn</English>
+		<German>Zum Ende der Runde noch einmal fragen</German>
+		<Russian>Спросить снова в конце хода</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_WTP_PORT_ROYAL_TAX_RATE</Tag>
+		<English>Port tax: %d1%% (on every sale)</English>
+		<German>Hafensteuer: %d1%% (auf jeden Verkauf)</German>
+		<Russian>Портовый налог: %d1%% (с каждой продажи)</Russian>
+	</TEXT>
 	<TEXT>
 		<Tag>TXT_KEY_WTP_YIELD_AMOUNT_MAX</Tag>
 		<English>Max</English>
@@ -4263,6 +4286,18 @@ Deinen eigenen Auftrag bekommst du, sobald deine eigenen Verkäufe die Startmeng
 		<Russian>[COLOR:140:255:40:255]Задать путевую точку...[COLOR_REVERT]</Russian>
 	</TEXT>
 	<TEXT>
+		<Tag>TXT_KEY_WTP_PLOT_WITHOUT_FOREST</Tag>
+		<English>Without %s1: %s2</English>
+		<German>Ohne %s1: %s2</German>
+		<Russian>Без объекта «%s1»: %s2</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_WTP_PLOT_WITHOUT_FOREST_NOTHING</Tag>
+		<English>nothing</English>
+		<German>nichts</German>
+		<Russian>ничего</Russian>
+	</TEXT>
+	<TEXT>
 		<Tag>TXT_KEY_WTP_TIP_WAYPOINT_IS_SET</Tag>
 		<English>[COLOR_SELECTED_TEXT]Set as WP:[COLOR_REVERT] %s1</English>
 		<German>[COLOR_SELECTED_TEXT]Gesetzt als WP:[COLOR_REVERT] %s1</German>
@@ -4803,6 +4838,12 @@ Deinen eigenen Auftrag bekommst du, sobald deine eigenen Verkäufe die Startmeng
 		<Russian>На другом материке.</Russian>
 	</TEXT>
 	<TEXT>
+		<Tag>TXT_KEY_WTP_WINS_VICTORY</Tag>
+		<English>[COLOR_HIGHLIGHT_TEXT]%s1_PlyrName[COLOR_REVERT] wins by %s2_VctryName Victory!!!!</English>
+		<German>[COLOR_HIGHLIGHT_TEXT]%s1_PlyrName[COLOR_REVERT] trägt den Sieg in der Kategorie %s2_VctryName davon!!!!</German>
+		<Russian>[COLOR_HIGHLIGHT_TEXT]%s1_PlyrName[COLOR_REVERT] одерживает победу в категории: %s2_VctryName!!!!</Russian>
+	</TEXT>
+	<TEXT>
 		<Tag>TXT_KEY_WTP_MESSAGE_PANEL_HEADER</Tag>
 		<English>[COLOR_FONT_CREAM]Messages: %d1_Num[COLOR_REVERT]</English>
 		<German>[COLOR_FONT_CREAM]Meldungen: %d1_Num[COLOR_REVERT]</German>
@@ -4861,5 +4902,11 @@ Deinen eigenen Auftrag bekommst du, sobald deine eigenen Verkäufe die Startmeng
 		<English>[COLOR_FONT_CREAM]Since turn %d1_Start, updated in turn %d2_Update[COLOR_REVERT]</English>
 		<German>[COLOR_FONT_CREAM]Seit Runde %d1_Start, aktualisiert in Runde %d2_Update[COLOR_REVERT]</German>
 		<Russian>[COLOR_FONT_CREAM]С хода %d1_Start, обновлено в ход %d2_Update[COLOR_REVERT]</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_WTP_CITIZEN_AUTO_UNDO</Tag>
+		<English>Turn off citizen automation and put the citizens back to the jobs they had before it was turned on</English>
+		<German>Bürgerautomatisierung ausschalten und die Bürger zurück auf ihre Arbeitsplätze von vor dem Einschalten setzen</German>
+		<Russian>Выключить автоматическое распределение горожан и вернуть их на прежние места работы</Russian>
 	</TEXT>
 </Civ4GameText>

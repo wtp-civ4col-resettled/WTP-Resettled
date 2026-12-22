@@ -123,6 +123,7 @@ namespace boost
 std::string GetDLLPath(bool bLoadDLLPath = true);
 void wtpCrashLogSelfTest(); // WTP: crash log test (file CrashLogTest.txt next to the DLL)
 void wtpCrashLogNote(const char* pcKind, const char* pcText, bool bCallChain); // WTP: a note (and with bCallChain the call chain) in CrashLog.txt next to the DLL
+bool wtpProductionChoicePending(int /*PlayerTypes*/ iPlayer); // WTP: a production choice of the player waits to be shown (CvGame.cpp)
 
 #include "NiColorA.h"
 #include "NiPoint2.h"

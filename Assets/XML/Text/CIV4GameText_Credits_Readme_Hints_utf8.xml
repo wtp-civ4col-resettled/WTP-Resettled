@@ -1989,6 +1989,12 @@ Viel Spass![NEWLINE]
 		<Russian>Удерживайте [COLOR:140:255:40:255]&lt; SHIFT &gt;[COLOR_REVERT] при перемещении товаров между колонией, кораблём, Европой, Африкой или Порт-Роялем: открывается окно выбора количества. [COLOR:140:255:40:255]&lt; SHIFT &gt;[COLOR_REVERT] + двойной щелчок по товару заполняет им весь трюм выбранного корабля, пока хватает запаса или золота.</Russian>
 	</TEXT>
 	<TEXT>
+		<Tag>TXT_KEY_HINT_INTERFACE_77</Tag>
+		<English>Hold down [COLOR:140:255:40:255]&lt; SHIFT &gt;[COLOR_REVERT] while you scroll the map: the map scrolls 2.5 times as fast.</English>
+		<German>Halten Sie [COLOR:140:255:40:255]&lt; SHIFT &gt;[COLOR_REVERT] gedrückt, während Sie die Karte scrollen: Die Karte scrollt 2,5-mal so schnell.</German>
+		<Russian>Удерживайте [COLOR:140:255:40:255]&lt; SHIFT &gt;[COLOR_REVERT] при прокрутке карты: карта прокручивается в 2,5 раза быстрее.</Russian>
+	</TEXT>
+	<TEXT>
 		<Tag>TXT_KEY_HINT_INTERFACE_78</Tag>
 		<English>Waypoints for new units: in the Domestic Advisor click the column Waypoint of a native settlement (with a mission or trading post) or of one of your colonies, then choose a colony or waypoint from the map: new units and born colonists go there by themselves. Click again to change or remove it.</English>
 		<German>Wegpunkte für neue Einheiten: Im Inlandsberater die Spalte Wegpunkt einer Eingeborenensiedlung (mit Mission oder Handelsposten) oder einer eigenen Kolonie anklicken, dann eine Kolonie oder einen Wegpunkt von der Karte wählen: neue Einheiten und geborene Siedler gehen von selbst dorthin. Erneut klicken ändert oder entfernt ihn.</German>
@@ -2079,6 +2085,18 @@ Viel Spass![NEWLINE]
 		<Russian>Панель сообщений: щелчок по заголовку раскрывает её, «Auto expand» определяет, раскрыта ли она каждый ход, «Список путевых точек» показывает путевые точки, «Задания» — текущие задания (торговые гонки с положением, приказы короля и церкви) с ходом начала и последнего изменения; включённые переключатели зелёные. Перемещайте клавишами [COLOR:140:255:40:255]&lt; CTRL + SHIFT + W / A / S / D &gt;[COLOR_REVERT] (две клавиши: по диагонали, не выше места по умолчанию), [COLOR:140:255:40:255]&lt; CTRL + SHIFT + Q &gt;[COLOR_REVERT] возвращает на место. Пока показаны кнопки выбора плана пионеров, панель скрывается.</Russian>
 	</TEXT>
 	<TEXT>
+		<Tag>TXT_KEY_HINT_INTERFACE_93</Tag>
+		<English>AI autoplay: hold [COLOR:140:255:40:255]&lt; ESC &gt;[COLOR_REVERT] and you take over again after the running turn.</English>
+		<German>KI-Autoplay: Halten Sie [COLOR:140:255:40:255]&lt; ESC &gt;[COLOR_REVERT], dann übernehmen Sie nach der laufenden Runde wieder selbst.</German>
+		<Russian>Автоигра ИИ: удерживайте [COLOR:140:255:40:255]&lt; ESC &gt;[COLOR_REVERT], и после текущего хода вы снова возьмёте управление на себя.</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_HINT_INTERFACE_94</Tag>
+		<English>Military upkeep (next to your gold): soldiers and warships cost gold every turn. 5 land units and 1 warship are free, more with colonies of size 5 and 20. Lower difficulty levels pay less (down to 50%%). Units are dismissed only at a second gold shortfall within 30 turns.</English>
+		<German>Militärunterhalt (neben Ihrem Gold): Soldaten und Kriegsschiffe kosten jede Runde Gold. 5 Landeinheiten und 1 Kriegsschiff sind frei, mehr mit Kolonien der Größe 5 und 20. Niedrigere Schwierigkeitsstufen zahlen weniger (bis 50%%). Einheiten werden erst bei einem zweiten Goldmangel innerhalb von 30 Runden entlassen.</German>
+		<Russian>Содержание армии (рядом с золотом): солдаты и военные корабли стоят золота каждый ход. 5 сухопутных юнитов и 1 военный корабль бесплатны, больше — с колониями размера 5 и 20. На низких уровнях сложности платят меньше (до 50%%). Юниты увольняются только при повторной нехватке золота в течение 30 ходов.</Russian>
+	</TEXT>
+	<TEXT>
 		<Tag>TXT_KEY_HINT_INTERFACE_95</Tag>
 		<English>Occupied forts cost enemy land units 1 more move on the plots around them and have 50%% more barracks space. Forts may be built on native land, but not next to a village; the natives like you a little less for it.</English>
 		<German>Besetzte Forts kosten gegnerische Landeinheiten auf den Feldern ringsum 1 Bewegungspunkt mehr und haben 50%% mehr Kasernenplatz. Forts dürfen auf Eingeborenenland gebaut werden, aber nicht neben einem Dorf; die Eingeborenen mögen Sie dafür etwas weniger.</German>
@@ -2119,5 +2137,23 @@ Viel Spass![NEWLINE]
 		<English>Artillery needs Gunpowder: each bombardment uses 3, an artillery carries at most 15. "Reload Gunpowder" takes it from the colony, a ship or a Wagon Train. Without powder: -90%% strength and no bombardment.</English>
 		<German>Artillerie braucht Schwarzpulver: Jede Beschießung verbraucht 3, eine Artillerie trägt höchstens 15. "Schwarzpulver nachladen" nimmt es aus der Kolonie, von einem Schiff oder einem Planwagen. Ohne Pulver: -90%% Stärke und keine Beschießung.</German>
 		<Russian>Артиллерии нужен порох: каждый обстрел тратит 3, орудие несёт не более 15. «Пополнить порох» берёт его из колонии, с корабля или из повозки. Без пороха: -90%% силы и никаких обстрелов.</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_HINT_INTERFACE_102</Tag>
+		<English>Bare Map view ([COLOR:140:255:40:255]&lt; CTRL + B &gt;[COLOR_REVERT]): the tooltip of a plot with a forest shows its yields without the forest and also lists the animals that can be bred there.</English>
+		<German>Kartenansicht ohne Gelände ([COLOR:140:255:40:255]&lt; STRG + B &gt;[COLOR_REVERT]): Der Tooltip eines Feldes mit Wald zeigt dessen Erträge ohne den Wald und führt zusätzlich die Tiere auf, die dort gezüchtet werden können.</German>
+		<Russian>Голая карта ([COLOR:140:255:40:255]&lt; CTRL + B &gt;[COLOR_REVERT]): подсказка клетки с лесом показывает её доходы без леса и дополнительно перечисляет животных, которых там можно разводить.</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_HINT_INTERFACE_103</Tag>
+		<English>Settings are kept in WTP_GameOptions.ini (storage, military upkeep, AI transports) and WTP_TooltipSettings.ini (tooltips) in the game folder. Numbers of other features (limits, intervals, ranges) are defines in GlobalDefinesAlt.xml and can be adjusted there.</English>
+		<German>Einstellungen liegen in WTP_GameOptions.ini (Lager, Militärunterhalt, KI-Transporter) und WTP_TooltipSettings.ini (Tooltips) im Spielordner. Zahlen weiterer Features (Grenzen, Intervalle, Reichweiten) sind Defines in GlobalDefinesAlt.xml und können dort angepasst werden.</German>
+		<Russian>Настройки хранятся в WTP_GameOptions.ini (склады, содержание армии, транспорты ИИ) и WTP_TooltipSettings.ini (подсказки) в папке игры. Числа других функций (пределы, интервалы, радиусы) — это defines в GlobalDefinesAlt.xml, их можно менять там.</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_HINT_INTERFACE_104</Tag>
+		<English>Have a look at the options ([COLOR:140:255:40:255]&lt; ESC &gt;[COLOR_REVERT], Options, tab Game): tooltip mode and delay, the new import/export window, the storage and military upkeep multipliers and the trade route logic of the AI transports.</English>
+		<German>Schauen Sie sich die Optionen an ([COLOR:140:255:40:255]&lt; ESC &gt;[COLOR_REVERT], Optionen, Reiter Spiel): Tooltip-Modus und -Verzögerung, das neue Import/Export-Fenster, die Multiplikatoren für Lager und Militärunterhalt und die Handelsroutenlogik der KI-Transporter.</German>
+		<Russian>Загляните в настройки ([COLOR:140:255:40:255]&lt; ESC &gt;[COLOR_REVERT], Настройки, вкладка «Игра»): режим и задержка подсказок, новое окно импорта/экспорта, множители складов и содержания армии и логика торговых маршрутов транспортов ИИ.</Russian>
 	</TEXT>
 </Civ4GameText>
