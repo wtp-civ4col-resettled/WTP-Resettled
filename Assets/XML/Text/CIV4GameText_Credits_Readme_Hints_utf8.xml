@@ -1971,6 +1971,12 @@ Viel Spass![NEWLINE]
 		<Hungarian>A [COLOR:140:255:40:255]&lt; CTRL + H &gt;[COLOR_REVERT] billentyűkombinációval kiválaszthatod az összes sebesült egységet egy mezőn.</Hungarian>
 	</TEXT>
 	<TEXT>
+		<Tag>TXT_KEY_HINT_INTERFACE_68</Tag>
+		<English>Press [COLOR:140:255:40:255]&lt; SHIFT + ALT + L &gt;[COLOR_REVERT] to open the Large Logistics Manager (LLM): the trade routes, automation and names of all your transports at a glance, with statistics and diagrams of the transports and of the markets of your colonies (click a row for the curve of a good).</English>
+		<German>Drücken Sie [COLOR:140:255:40:255]&lt; SHIFT + ALT + L &gt;[COLOR_REVERT], um den Large Logistics Manager (LLM) zu öffnen: Handelsrouten, Automatisierung und Namen aller Transporter auf einen Blick, dazu Statistiken und Diagramme der Transporter und der Märkte Ihrer Kolonien (Klick auf eine Zeile zeigt die Kurve einer Ware).</German>
+		<Russian>Нажмите [COLOR:140:255:40:255]&lt; SHIFT + ALT + L &gt;[COLOR_REVERT], чтобы открыть Large Logistics Manager (LLM): торговые маршруты, автоматизация и названия всех ваших транспортов на одном экране, а также статистика и диаграммы транспортов и рынков ваших колоний (щелчок по строке показывает кривую товара).</Russian>
+	</TEXT>
+	<TEXT>
 		<Tag>TXT_KEY_HINT_INTERFACE_69</Tag>
 		<English>Press [COLOR:140:255:40:255]&lt; CTRL + SHIFT + T &gt;[COLOR_REVERT] to switch the tooltip mode: nested tooltips (window at the mouse cursor, the game tooltip is off), own tooltip window at the original position, or the game tooltip.</English>
 		<German>Drücken Sie [COLOR:140:255:40:255]&lt; STRG + SHIFT + T &gt;[COLOR_REVERT], um den Tooltip-Modus umzuschalten: Nested Tooltips (Fenster am Mauszeiger, der Spiel-Tooltip ist aus), eigenes Tooltip-Fenster an der ursprünglichen Position oder der Spiel-Tooltip.</German>
@@ -2074,33 +2080,9 @@ Viel Spass![NEWLINE]
 	</TEXT>
 	<TEXT>
 		<Tag>TXT_KEY_HINT_INTERFACE_86</Tag>
-		<English>Private trade routes: in the Trade Routes screen build routes for the chosen goods and add them with the button for private routes (blue). They leave the export and import settings of the colonies alone, unload without import limit, Automate Transport never uses them and every transport can be assigned to them. The button with the cross deletes the ticked private routes.</English>
-		<German>Private Handelsrouten: Im Handelsrouten-Bildschirm Routen für die gewählten Waren zusammenstellen und mit der Schaltfläche für private Routen (blau) hinzufügen. Sie lassen die Export- und Importeinstellungen der Kolonien unverändert, entladen ohne Importlimit, Transport automatisieren nutzt sie nie und jeder Transporter kann ihnen zugewiesen werden. Die Schaltfläche mit dem Kreuz löscht die markierten privaten Routen.</German>
-		<Russian>Частные торговые маршруты: на экране торговых маршрутов составьте маршруты для выбранных товаров и добавьте их кнопкой частных маршрутов (синие). Они не меняют настройки экспорта и импорта колоний, выгружают без лимита импорта, автоматический транспорт их не использует, и к ним можно приписать любой транспорт. Кнопка с крестом удаляет отмеченные частные маршруты.</Russian>
-	</TEXT>
-	<TEXT>
-		<Tag>TXT_KEY_HINT_INTERFACE_83</Tag>
-		<English>Treasures: "Automate Treasure" sends a treasure to the nearest own colony with a deep water harbour, where it waits for a ship with the automation "Fetch Treasures". That ship takes the treasures to Europe and sells them, then sails to the next waiting treasure. Without such a ship the king transports them for his commission.</English>
-		<German>Schätze: "Schatz automatisieren" schickt einen Schatz zur nächsten eigenen Kolonie mit Tiefwasserhafen, wo er auf ein Schiff mit der Automatik "Schätze holen" wartet. Dieses Schiff bringt die Schätze nach Europa und verkauft sie, danach fährt es zum nächsten wartenden Schatz. Ohne ein solches Schiff befördert sie der König gegen seine Provision.</German>
-		<Russian>Сокровища: «Автоматизировать сокровище» отправляет сокровище в ближайшую свою колонию с глубоководной гаванью, где оно ждёт корабль с автоматизацией «Забирать сокровища». Этот корабль везёт сокровища в Европу и продаёт их, затем плывёт к следующему ожидающему сокровищу. Без такого корабля их перевозит король за свою комиссию.</Russian>
-	</TEXT>
-	<TEXT>
-		<Tag>TXT_KEY_HINT_INTERFACE_85</Tag>
-		<English>Auto Assign Job: choose this automation for a colonist and it picks one of the 12 best free jobs in your colonies, goes there on foot or by an automated transport and joins the colony in that job. Regular colonists go at most 12 turns far; the colony must keep 2 food to spare unless the job produces food.</English>
-		<German>Arbeit automatisch zuweisen: Wählen Sie diese Automatik für einen Kolonisten, dann sucht er sich eine der 12 besten freien Arbeiten in Ihren Kolonien, geht zu Fuß oder mit einem automatisierten Transporter dorthin und schließt sich der Kolonie in dieser Arbeit an. Normale Kolonisten gehen höchstens 12 Runden weit; die Kolonie muss 2 Nahrung übrig behalten, außer die Arbeit erzeugt Nahrung.</German>
-		<Russian>Автоназначение работы: выберите эту автоматизацию для колониста, и он выберет одну из 12 лучших свободных работ в ваших колониях, дойдёт туда пешком или на автоматическом транспорте и присоединится к колонии на этой работе. Обычные колонисты идут не дальше 12 ходов; колония должна сохранить запас в 2 еды, если работа не производит еду.</Russian>
-	</TEXT>
-	<TEXT>
-		<Tag>TXT_KEY_HINT_INTERFACE_82</Tag>
-		<English>Patrol: choose Patrol for a military unit or warship and it patrols within 10 plots of where it is. It hunts runaway and revolting slaves, criminals, hostile natives, wild animals, pirates and enemies at war outside their borders, but only attacks with less than 5%% risk of being destroyed. Below 95%% strength it heals first in the nearest colony.</English>
-		<German>Patrouille: Wählen Sie Patrouille für eine Militäreinheit oder ein Kriegsschiff, dann patrouilliert sie im Umkreis von 10 Feldern um ihren jetzigen Standort. Sie jagt entlaufene und rebellierende Sklaven, Kriminelle, feindliche Eingeborene, wilde Tiere, Piraten und Feinde im Krieg außerhalb ihrer Grenzen, greift aber nur an, wenn das Risiko, vernichtet zu werden, unter 5%% liegt. Unter 95%% Stärke heilt sie zuerst in der nächsten Kolonie.</German>
-		<Russian>Патруль: выберите «Патрулировать» для военного отряда или военного корабля, и он будет патрулировать в радиусе 10 клеток от текущего места. Он охотится на беглых и восставших рабов, преступников, враждебных туземцев, диких животных, пиратов и врагов, с которыми идёт война, вне их границ, но атакует, только если риск быть уничтоженным меньше 5%%. Если сила ниже 95%%, он сначала лечится в ближайшей колонии.</Russian>
-	</TEXT>
-	<TEXT>
-		<Tag>TXT_KEY_HINT_INTERFACE_84</Tag>
-		<English>Pioneer plan: in the pioneer plan mode choose an improvement and its priority, left click marks a plot, right click removes the mark. Pioneers with the automation "Work the Pioneer Plan" build the marked plots, priority 1 first, each by the nearest pioneer. Private pioneer: choose an improvement and click a plot of your land near a colony with a town market or better; for gold a private pioneer builds it and leaves.</English>
-		<German>Pionier-Plan: Im Pionier-Plan-Modus eine Verbesserung und ihre Priorität wählen, Linksklick markiert ein Feld, Rechtsklick entfernt die Markierung. Pioniere mit der Automatik "Pionier-Plan abarbeiten" bauen die markierten Felder, Priorität 1 zuerst, jedes vom nächsten Pionier. Privater Pionier: Verbesserung wählen und ein Feld des eigenen Landes in der Nähe einer Kolonie mit Städtischem Markt oder besser anklicken; gegen Gold baut ein privater Pionier sie und geht wieder.</German>
-		<Russian>План пионеров: в режиме плана выберите улучшение и приоритет, левый щелчок отмечает клетку, правый снимает отметку. Пионеры с автоматизацией «Работать по плану пионеров» строят отмеченные клетки, сначала приоритет 1, каждую — ближайший пионер. Частный пионер: выберите улучшение и щёлкните по клетке своей земли рядом с колонией с городским рынком или лучше; за золото частный пионер построит его и уйдёт.</Russian>
+		<English>Private trade routes: in the Trade Routes screen add routes with the blue button for private routes. They leave the export and import settings of the colonies alone, unload without import limit, Automate Transport never uses them, and any transport can be assigned. The button with the cross deletes the ticked ones.</English>
+		<German>Private Handelsrouten: Im Handelsrouten-Bildschirm Routen mit der blauen Schaltfläche für private Routen hinzufügen. Sie lassen die Export- und Importeinstellungen der Kolonien unverändert, entladen ohne Importlimit, Transport automatisieren nutzt sie nie, und jeder Transporter kann zugewiesen werden. Die Schaltfläche mit dem Kreuz löscht die markierten.</German>
+		<Russian>Частные торговые маршруты: на экране торговых маршрутов добавляйте маршруты синей кнопкой частных маршрутов. Они не меняют настройки экспорта и импорта колоний, выгружают без лимита импорта, автоматический транспорт их не использует, и можно приписать любой транспорт. Кнопка с крестом удаляет отмеченные.</Russian>
 	</TEXT>
 	<TEXT>
 		<Tag>TXT_KEY_HINT_INTERFACE_87</Tag>
@@ -2131,6 +2113,12 @@ Viel Spass![NEWLINE]
 		<English>Message panel: a click on the header expands it, "Auto expand" decides whether it opens expanded every turn, "List WPs" shows the waypoints and "Quests" the running quests (trade races with the standings, orders of the king and the church) with the turn they began and changed; the switches are green when on. Move it with [COLOR:140:255:40:255]&lt; CTRL + SHIFT + W / A / S / D &gt;[COLOR_REVERT] (two keys: diagonal, not above its default place), [COLOR:140:255:40:255]&lt; CTRL + SHIFT + Q &gt;[COLOR_REVERT] resets it. It hides while the pioneer plan choice buttons are shown.</English>
 		<German>Nachrichten-Panel: Ein Klick auf die Kopfzeile klappt es auf, "Auto expand" bestimmt, ob es jede Runde aufgeklappt beginnt, "WP-Liste" zeigt die Wegpunkte und "Aufträge" die laufenden Aufträge (Handelsrennen mit Zwischenstand, Aufträge von König und Kirche) mit der Runde von Beginn und letzter Änderung; die Schalter sind grün, wenn sie an sind. Verschieben mit [COLOR:140:255:40:255]&lt; STRG + SHIFT + W / A / S / D &gt;[COLOR_REVERT] (zwei Tasten: diagonal, nicht höher als der Standardplatz), [COLOR:140:255:40:255]&lt; STRG + SHIFT + Q &gt;[COLOR_REVERT] setzt zurück. Es blendet sich aus, solange die Wahlknöpfe des Pionier-Plans angezeigt werden.</German>
 		<Russian>Панель сообщений: щелчок по заголовку раскрывает её, «Auto expand» определяет, раскрыта ли она каждый ход, «Список путевых точек» показывает путевые точки, «Задания» — текущие задания (торговые гонки с положением, приказы короля и церкви) с ходом начала и последнего изменения; включённые переключатели зелёные. Перемещайте клавишами [COLOR:140:255:40:255]&lt; CTRL + SHIFT + W / A / S / D &gt;[COLOR_REVERT] (две клавиши: по диагонали, не выше места по умолчанию), [COLOR:140:255:40:255]&lt; CTRL + SHIFT + Q &gt;[COLOR_REVERT] возвращает на место. Пока показаны кнопки выбора плана пионеров, панель скрывается.</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_HINT_INTERFACE_92</Tag>
+		<English>Click the date at the top right of the screen to show the number of the turn instead; another click switches back.</English>
+		<German>Ein Klick auf das Datum oben rechts zeigt stattdessen die Rundenzahl an; ein weiterer Klick schaltet zurück.</German>
+		<Russian>Щелчок по дате в правом верхнем углу показывает вместо неё номер хода; повторный щелчок возвращает дату.</Russian>
 	</TEXT>
 	<TEXT>
 		<Tag>TXT_KEY_HINT_INTERFACE_93</Tag>
