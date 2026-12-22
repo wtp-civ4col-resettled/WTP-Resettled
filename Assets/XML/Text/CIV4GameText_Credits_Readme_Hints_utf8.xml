@@ -1971,6 +1971,30 @@ Viel Spass![NEWLINE]
 		<Hungarian>A [COLOR:140:255:40:255]&lt; CTRL + H &gt;[COLOR_REVERT] billentyűkombinációval kiválaszthatod az összes sebesült egységet egy mezőn.</Hungarian>
 	</TEXT>
 	<TEXT>
+		<Tag>TXT_KEY_HINT_INTERFACE_82</Tag>
+		<English>Patrol: a military unit or warship set to Patrol guards the area within 10 plots of where it is. It hunts runaway slaves, criminals, hostile natives, wild animals, pirates and enemies at war outside their borders, attacks only with less than 5%% risk of being destroyed and below 95%% strength heals first in the nearest colony.</English>
+		<German>Patrouille: Eine Militäreinheit oder ein Kriegsschiff auf Patrouille bewacht das Gebiet im Umkreis von 10 Feldern. Sie jagt entlaufene Sklaven, Kriminelle, feindliche Eingeborene, wilde Tiere, Piraten und Kriegsgegner außerhalb ihrer Grenzen, greift nur bei unter 5%% Vernichtungsrisiko an und heilt unter 95%% Stärke zuerst in der nächsten Kolonie.</German>
+		<Russian>Патруль: военный отряд или корабль в режиме патруля охраняет область в радиусе 10 клеток. Он охотится на беглых рабов, преступников, враждебных туземцев, диких животных, пиратов и врагов, с которыми идёт война, вне их границ, атакует только при риске уничтожения меньше 5%% и при силе ниже 95%% сначала лечится в ближайшей колонии.</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_HINT_INTERFACE_83</Tag>
+		<English>Treasures: "Automate Treasure" sends a treasure to the nearest own colony with a deep water harbour, where it waits for a ship with the automation "Fetch Treasures". That ship takes the treasures to Europe and sells them, then sails to the next waiting treasure. Without such a ship the king transports them for his commission.</English>
+		<German>Schätze: "Schatz automatisieren" schickt einen Schatz zur nächsten eigenen Kolonie mit Tiefwasserhafen, wo er auf ein Schiff mit der Automatik "Schätze holen" wartet. Dieses Schiff bringt die Schätze nach Europa und verkauft sie, danach fährt es zum nächsten wartenden Schatz. Ohne ein solches Schiff befördert sie der König gegen seine Provision.</German>
+		<Russian>Сокровища: «Автоматизировать сокровище» отправляет сокровище в ближайшую свою колонию с глубоководной гаванью, где оно ждёт корабль с автоматизацией «Забирать сокровища». Этот корабль везёт сокровища в Европу и продаёт их, затем плывёт к следующему ожидающему сокровищу. Без такого корабля их перевозит король за свою комиссию.</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_HINT_INTERFACE_84</Tag>
+		<English>Pioneer plan: choose an improvement and a priority, left click marks a plot, right click removes the mark. Pioneers with the automation "Work the Pioneer Plan" build them, priority 1 first, each by the nearest pioneer. Private pioneer: for gold he builds an improvement on a plot of your land near a colony with a town market or better, then leaves.</English>
+		<German>Pionier-Plan: Verbesserung und Priorität wählen, Linksklick markiert ein Feld, Rechtsklick entfernt die Markierung. Pioniere mit der Automatik "Pionier-Plan abarbeiten" bauen sie, Priorität 1 zuerst, jedes vom nächsten Pionier. Privater Pionier: Er baut gegen Gold eine Verbesserung auf einem Feld Ihres Landes nahe einer Kolonie mit Städtischem Markt oder besser und geht dann wieder.</German>
+		<Russian>План пионеров: выберите улучшение и приоритет, левый щелчок отмечает клетку, правый снимает отметку. Пионеры с автоматизацией «Работать по плану пионеров» строят их, сначала приоритет 1, каждую — ближайший пионер. Частный пионер: за золото строит улучшение на клетке вашей земли рядом с колонией с городским рынком или лучше и уходит.</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_HINT_INTERFACE_85</Tag>
+		<English>Auto Assign Job: choose this automation for a colonist and it picks one of the 12 best free jobs in your colonies, goes there on foot or by an automated transport and joins the colony in that job. Regular colonists go at most 12 turns far; the colony must keep 2 food to spare unless the job produces food.</English>
+		<German>Arbeit automatisch zuweisen: Wählen Sie diese Automatik für einen Kolonisten, dann sucht er sich eine der 12 besten freien Arbeiten in Ihren Kolonien, geht zu Fuß oder mit einem automatisierten Transporter dorthin und schließt sich der Kolonie in dieser Arbeit an. Normale Kolonisten gehen höchstens 12 Runden weit; die Kolonie muss 2 Nahrung übrig behalten, außer die Arbeit erzeugt Nahrung.</German>
+		<Russian>Автоназначение работы: выберите эту автоматизацию для колониста, и он выберет одну из 12 лучших свободных работ в ваших колониях, дойдёт туда пешком или на автоматическом транспорте и присоединится к колонии на этой работе. Обычные колонисты идут не дальше 12 ходов; колония должна сохранить запас в 2 еды, если работа не производит еду.</Russian>
+	</TEXT>
+	<TEXT>
 		<Tag>TXT_KEY_HINT_INTERFACE_86</Tag>
 		<English>Private trade routes: in the Trade Routes screen build routes for the chosen goods and add them with the button for private routes (blue). They leave the export and import settings of the colonies alone, unload without import limit, Automate Transport never uses them and every transport can be assigned to them. The button with the cross deletes the ticked private routes.</English>
 		<German>Private Handelsrouten: Im Handelsrouten-Bildschirm Routen für die gewählten Waren zusammenstellen und mit der Schaltfläche für private Routen (blau) hinzufügen. Sie lassen die Export- und Importeinstellungen der Kolonien unverändert, entladen ohne Importlimit, Transport automatisieren nutzt sie nie und jeder Transporter kann ihnen zugewiesen werden. Die Schaltfläche mit dem Kreuz löscht die markierten privaten Routen.</German>
@@ -2005,5 +2029,35 @@ Viel Spass![NEWLINE]
 		<English>Message panel (messages of the turn): a click on the header expands it, "Auto expand" decides whether it opens expanded at the start of every turn. Move it with [COLOR:140:255:40:255]&lt; CTRL + SHIFT + W / A / S / D &gt;[COLOR_REVERT] (two keys: diagonal), [COLOR:140:255:40:255]&lt; CTRL + SHIFT + Q &gt;[COLOR_REVERT] puts it back to the default place. While the choice buttons of the pioneer plan or the private pioneer are shown, the panel hides itself.</English>
 		<German>Nachrichten-Panel (Meldungen der Runde): Ein Klick auf die Kopfzeile klappt es auf, "Auto expand" bestimmt, ob es zu Beginn jeder Runde aufgeklappt ist. Verschieben Sie es mit [COLOR:140:255:40:255]&lt; STRG + SHIFT + W / A / S / D &gt;[COLOR_REVERT] (zwei Tasten: diagonal), [COLOR:140:255:40:255]&lt; STRG + SHIFT + Q &gt;[COLOR_REVERT] setzt es auf den Standardplatz zurück. Solange die Wahlknöpfe von Pionier-Plan oder privatem Pionier angezeigt werden, blendet sich das Panel selbst aus.</German>
 		<Russian>Панель сообщений (сообщения хода): щелчок по заголовку раскрывает её, «Auto expand» определяет, раскрыта ли она в начале каждого хода. Перемещайте её клавишами [COLOR:140:255:40:255]&lt; CTRL + SHIFT + W / A / S / D &gt;[COLOR_REVERT] (две клавиши: по диагонали), [COLOR:140:255:40:255]&lt; CTRL + SHIFT + Q &gt;[COLOR_REVERT] возвращает её на место по умолчанию. Пока показаны кнопки выбора плана пионеров или частного пионера, панель скрывается сама.</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_HINT_INTERFACE_95</Tag>
+		<English>Occupied forts cost enemy land units 1 more move on the plots around them and have 50%% more barracks space. Forts may be built on native land, but not next to a village; the natives like you a little less for it.</English>
+		<German>Besetzte Forts kosten gegnerische Landeinheiten auf den Feldern ringsum 1 Bewegungspunkt mehr und haben 50%% mehr Kasernenplatz. Forts dürfen auf Eingeborenenland gebaut werden, aber nicht neben einem Dorf; die Eingeborenen mögen Sie dafür etwas weniger.</German>
+		<Russian>Занятые форты отнимают у вражеских сухопутных юнитов на окружающих клетках на 1 очко движения больше и вмещают на 50%% больше казарменных мест. Форты можно строить на земле туземцев, но не рядом с деревней; туземцы за это относятся к вам немного хуже.</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_HINT_INTERFACE_96</Tag>
+		<English>Trade control: a fort with a fortified defender, or a colony with at least a stockade, within 2 plots of a native village blocks trade and trading posts there for other Europeans, unless the natives are furious with or at war with its owner.</English>
+		<German>Handelskontrolle: Ein Fort mit befestigtem Verteidiger oder eine Kolonie mit mindestens einer Palisade im Umkreis von 2 Feldern eines Eingeborenendorfs sperrt dort Handel und Handelsposten für andere Europäer, außer die Eingeborenen sind wütend auf oder im Krieg mit dem Besitzer.</German>
+		<Russian>Контроль торговли: форт с укреплённым защитником или колония минимум с частоколом в радиусе 2 клеток от туземной деревни закрывает там торговлю и торговые посты для других европейцев, если только туземцы не в ярости на владельца или не воюют с ним.</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_HINT_INTERFACE_98</Tag>
+		<English>Automatic market imports: a button in the import/export window of a colony switches them on. The colony then imports every good its domestic market asks for, the levels follow the demand (updated every 5 turns); goods set to export are left alone.</English>
+		<German>Automatische Markt-Importe: Eine Schaltfläche im Import/Export-Fenster einer Kolonie schaltet sie ein. Die Kolonie importiert dann jede Ware, die ihr Inlandsmarkt verlangt, die Stufen folgen dem Bedarf (Aktualisierung alle 5 Runden); auf Export gestellte Waren bleiben unberührt.</German>
+		<Russian>Автоматический импорт для рынка: кнопка в окне импорта/экспорта колонии включает его. Колония тогда импортирует каждый товар, который требует её внутренний рынок, уровни следуют за спросом (обновление каждые 5 ходов); товары, заданные на экспорт, не затрагиваются.</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_HINT_INTERFACE_100</Tag>
+		<English>Siege: a stack of at least 4 soldiers beside an enemy colony can Besiege it if they are at least as strong as the defenders. The land around the city then produces nothing, its defense drops each turn and no land units can enter or leave.</English>
+		<German>Belagerung: Ein Stapel aus mindestens 4 Soldaten neben einer feindlichen Kolonie kann sie Belagern, wenn er mindestens so stark ist wie die Verteidiger. Das Land um die Stadt erzeugt dann nichts, ihre Verteidigung sinkt jede Runde und keine Landeinheiten kommen hinein oder hinaus.</German>
+		<Russian>Осада: отряд минимум из 4 солдат рядом с вражеской колонией может её Осадить, если он не слабее защитников. Земля вокруг города тогда ничего не производит, его защита падает каждый ход, и сухопутные юниты не могут войти или выйти.</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_HINT_INTERFACE_101</Tag>
+		<English>Artillery needs Gunpowder: each bombardment uses 3, an artillery carries at most 15. "Reload Gunpowder" takes it from the colony, a ship or a Wagon Train. Without powder: -90%% strength and no bombardment.</English>
+		<German>Artillerie braucht Schwarzpulver: Jede Beschießung verbraucht 3, eine Artillerie trägt höchstens 15. "Schwarzpulver nachladen" nimmt es aus der Kolonie, von einem Schiff oder einem Planwagen. Ohne Pulver: -90%% Stärke und keine Beschießung.</German>
+		<Russian>Артиллерии нужен порох: каждый обстрел тратит 3, орудие несёт не более 15. «Пополнить порох» берёт его из колонии, с корабля или из повозки. Без пороха: -90%% силы и никаких обстрелов.</Russian>
 	</TEXT>
 </Civ4GameText>
