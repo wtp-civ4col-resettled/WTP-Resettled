@@ -1336,21 +1336,21 @@
 	</TEXT>
 	<TEXT>
 		<Tag>TXT_KEY_ALMOST_NO_RAW</Tag>
-		<English>[COLOR_WARNING_TEXT]%s1_city : [COLOR_REVERT]The stock of %F2_yield_icon is declining. We will soon have a problem with the production of %F3_yield_icon.</English>
+		<English>[COLOR_WARNING_TEXT]%s1_city : [COLOR_REVERT]The stock of %F2_yield_icon [COLOR_WARNING_TEXT]is declining[COLOR_REVERT]. We will soon have a problem with the production of %F3_yield_icon.</English>
 		<Portuguese>[COLOR_WARNING_TEXT]%s1_city : [COLOR_REVERT]O estoque de %F2_yield_icon está diminuindo. Em breve teremos um problema com a produção de %F3_yield_icon.</Portuguese>
 		<French>%s1_city est presque à cours de %F2_yield_icon et ne pourra en conséquence plus produire de %F3_yield_icon.</French>
-		<German>[COLOR_WARNING_TEXT]%s1_city : [COLOR_REVERT]Es neigt sich der Lagervorrat an %F2_yield_icon. Bei der Herstellung von %F3_yield_icon werden wir bald ein Problem bekommen.</German>
-		<Russian>[COLOR_WARNING_TEXT]%s1_city : [COLOR_REVERT]Запас %F2_yield_icon снижается. Скоро у нас возникнут проблемы с производством %F3_yield_icon.</Russian>
+		<German>[COLOR_WARNING_TEXT]%s1_city : [COLOR_REVERT]Es [COLOR_WARNING_TEXT]neigt sich[COLOR_REVERT] der Lagervorrat an %F2_yield_icon. Bei der Herstellung von %F3_yield_icon werden wir bald ein Problem bekommen.</German>
+		<Russian>[COLOR_WARNING_TEXT]%s1_city : [COLOR_REVERT]Запас %F2_yield_icon [COLOR_WARNING_TEXT]снижается[COLOR_REVERT]. Скоро у нас возникнут проблемы с производством %F3_yield_icon.</Russian>
 		<Hungarian>[COLOR_WARNING_TEXT]%s1_city : [COLOR_REVERT]%F2_yield_icon készlet csökken. %F3_yield_icon előállításával hamarosan gond lesz.</Hungarian>
 	</TEXT>
 	<TEXT>
 		<Tag>TXT_KEY_NOT_ENOUGH_RAW</Tag>
-		<English>[COLOR_WARNING_TEXT]%s1_city : [COLOR_REVERT]We could produce more %F3_yield_icon if we had more %F2_yield_icon available there.</English>
-		<Portuguese>[COLOR_WARNING_TEXT]%s1_city : [COLOR_REVERT]Poderíamos produzir mais %F3_yield_icon se tivéssemos mais %F2_yield_icon disponível lá.</Portuguese>
+		<English>[COLOR_RED]%s1_city[COLOR_REVERT] : We could produce more %F3_yield_icon [COLOR_RED]if we had more %F2_yield_icon available there.[COLOR_REVERT]</English>
+		<Portuguese>[COLOR_RED]%s1_city[COLOR_REVERT] : Poderíamos produzir mais %F3_yield_icon [COLOR_RED]se tivéssemos mais %F2_yield_icon disponível lá.[COLOR_REVERT]</Portuguese>
 		<French>%s1_city est à cours de %F2_yield_icon et ne peut ainsi plus produire de %F3_yield_icon.</French>
-		<German>[COLOR_WARNING_TEXT]%s1_city : [COLOR_REVERT]Wir könnten mehr %F3_yield_icon herstellen, stünde uns dort mehr %F2_yield_icon zur Verfügung.</German>
-		<Russian>[COLOR_WARNING_TEXT]%s1_city : [COLOR_REVERT]Мы могли бы производить больше %F3_yield_icon, если бы у нас было больше %F2_yield_icon.</Russian>
-		<Hungarian>[COLOR_WARNING_TEXT]%s1_city : [COLOR_REVERT]Több %F3_yield_icon-t tudnánk előállítani, ha több %F2_yield_icon állna rendelkezésre.</Hungarian>
+		<German>[COLOR_RED]%s1_city[COLOR_REVERT] : Wir könnten mehr %F3_yield_icon herstellen, [COLOR_RED]stünde uns dort mehr %F2_yield_icon zur Verfügung.[COLOR_REVERT]</German>
+		<Russian>[COLOR_RED]%s1_city[COLOR_REVERT] : Мы могли бы производить больше %F3_yield_icon, [COLOR_RED]если бы у нас было больше %F2_yield_icon.[COLOR_REVERT]</Russian>
+		<Hungarian>[COLOR_RED]%s1_city[COLOR_REVERT] : Több %F3_yield_icon-t tudnánk előállítani, [COLOR_RED]ha több %F2_yield_icon állna rendelkezésre.[COLOR_REVERT]</Hungarian>
 	</TEXT>
 	<TEXT>
 		<Tag>TXT_KEY_TRADE_WORLD_MAP_STRING</Tag>
@@ -1699,58 +1699,64 @@
 		<Hungarian>[COLOR_POSITIVE_TEXT]%s2_city[COLOR_REVERT][COLOR_CYAN] : Egy ügyes lakos [COLOR_REVERT]%d1_Num[COLOR_CYAN] [NUM1:kör:kör] múlva befejezi a városi [COLOR_REVERT]%s3_building[COLOR_CYAN] falai között a tanulmányait.[COLOR_REVERT]</Hungarian>
 	</TEXT>
 	<TEXT>
+		<Tag>TXT_KEY_MISC_STUDENTS_ALMOST_GRADUATED</Tag>
+		<English>[COLOR_POSITIVE_TEXT]%s2_city[COLOR_REVERT][COLOR_CYAN] : %d4 striving citizens will finish their education at the [COLOR_REVERT]%s3_building[COLOR_CYAN] in [COLOR_REVERT]%d1_Num[COLOR_CYAN] [NUM1:turn:turns].[COLOR_REVERT]</English>
+		<German>[COLOR_POSITIVE_TEXT]%s2_city[COLOR_REVERT][COLOR_CYAN] : In [COLOR_REVERT]%d1[COLOR_CYAN] [NUM1:Runde:Runden] werden %d4 strebsame Bürger an der [COLOR_REVERT]%s3_building[COLOR_CYAN] ihre Ausbildung beenden.[COLOR_REVERT]</German>
+		<Russian>[COLOR_POSITIVE_TEXT]%s2_city[COLOR_REVERT][COLOR_CYAN] : Способные горожане (%d4) закончат обучение в [COLOR_REVERT]%s3_building[COLOR_CYAN] через [COLOR_REVERT]%d1_Num[COLOR_CYAN] [NUM1:ход:хода].[COLOR_REVERT]</Russian>
+	</TEXT>
+	<TEXT>
 		<Tag>TXT_KEY_LBD_EXPERT</Tag>
-		<English>A free colonist who has worked in his profession for many years now has enough knowledge to be considered an [COLOR_UNIT_TEXT]%s1_expert[COLOR_REVERT].</English>
-		<Portuguese>Um colono livre que atua em sua profissão há muitos anos agora possui conhecimento suficiente para ser considerado um [COLOR_UNIT_TEXT]%s1_expert[COLOR_REVERT].</Portuguese>
-		<French>Un colon libre avec de l'expérience dans sa profession a acquis assez de compétences pour être tenu pour [COLOR_UNIT_TEXT]%s1_expert.[COLOR_REVERT].</French>
-		<German>Ein Freier Kolonist, der lange in seinem Beruf gearbeitet hat, hat nun genug Wissen erlangt, um als [COLOR_UNIT_TEXT]%s1_expert[COLOR_REVERT] zu gelten.</German>
-		<Russian>Свободный колонист, который долгое время работал по своей профессии, теперь получил достаточно знаний, чтобы считаться [COLOR_UNIT_TEXT]%s1_expert[COLOR_REVERT].</Russian>
-		<Hungarian>Egy szabad telepes, aki sokáig dolgozott a szakmájában, már elég tudásra tett szert ahhoz, hogy [COLOR_UNIT_TEXT]%s1_expert[COLOR_REVERT] legyen.</Hungarian>
+		<English>[COLOR_POSITIVE_TEXT]A free colonist who has worked in his profession for many years now has enough knowledge to be considered an %s1_expert.[COLOR_REVERT]</English>
+		<Portuguese>[COLOR_POSITIVE_TEXT]Um colono livre que atua em sua profissão há muitos anos agora possui conhecimento suficiente para ser considerado um %s1_expert.[COLOR_REVERT]</Portuguese>
+		<French>[COLOR_POSITIVE_TEXT]Un colon libre avec de l'expérience dans sa profession a acquis assez de compétences pour être tenu pour %s1_expert.[COLOR_REVERT]</French>
+		<German>[COLOR_POSITIVE_TEXT]Ein Freier Kolonist, der lange in seinem Beruf gearbeitet hat, hat nun genug Wissen erlangt, um als %s1_expert zu gelten.[COLOR_REVERT]</German>
+		<Russian>[COLOR_POSITIVE_TEXT]Свободный колонист, который долгое время работал по своей профессии, теперь получил достаточно знаний, чтобы считаться %s1_expert.[COLOR_REVERT]</Russian>
+		<Hungarian>[COLOR_POSITIVE_TEXT]Egy szabad telepes, aki sokáig dolgozott a szakmájában, már elég tudásra tett szert ahhoz, hogy %s1_expert legyen.[COLOR_REVERT]</Hungarian>
 	</TEXT>
 	<TEXT>
 		<Tag>TXT_KEY_LBD_EXPERT_IN_CITY</Tag>
-		<English>[COLOR_POSITIVE_TEXT]%s1_city : [COLOR_REVERT]A free colonist who has worked in his profession for many years now knows enough to be considered an [COLOR_UNIT_TEXT]%s2_expert[COLOR_REVERT].</English>
-		<Portuguese>[COLOR_POSITIVE_TEXT]%s1_city : [COLOR_REVERT]Um colono livre que trabalhou em sua profissão por muitos anos agora sabe o suficiente para ser considerado um [COLOR_UNIT_TEXT]%s2_expert[COLOR_REVERT].</Portuguese>
-		<French>[COLOR_POSITIVE_TEXT]%s1_city : [COLOR_REVERT] Un colon libre avec de l'expérience dans sa profession a acquis assez de compétences pour être tenu pour [COLOR_UNIT_TEXT]%s2_expert[COLOR_REVERT].</French>
-		<German>[COLOR_POSITIVE_TEXT]%s1_city : [COLOR_REVERT]Ein Freier Kolonist, der lange in seinem Beruf gearbeitet hat, hat nun genug Wissen erlangt, um als [COLOR_UNIT_TEXT]%s2_expert[COLOR_REVERT] zu gelten.</German>
-		<Russian>[COLOR_POSITIVE_TEXT]%s1_city : [COLOR_REVERT]Свободный колонист, долго трудившийся по своей профессии, теперь получил достаточно знаний, чтобы стать [COLOR_UNIT_TEXT]%s2_expert[COLOR_REVERT].</Russian>
-		<Hungarian>[COLOR_POSITIVE_TEXT]%s1_city : [COLOR_REVERT]Egy szabad telepes, aki sokáig dolgozott a szakmájában, már elég tudásra tett szert ahhoz, hogy [COLOR_UNIT_TEXT]%s2_expert[COLOR_REVERT] legyen.</Hungarian>
+		<English>[COLOR_POSITIVE_TEXT]%s1_city : A free colonist who has worked in his profession for many years now knows enough to be considered an %s2_expert.[COLOR_REVERT]</English>
+		<Portuguese>[COLOR_POSITIVE_TEXT]%s1_city : Um colono livre que trabalhou em sua profissão por muitos anos agora sabe o suficiente para ser considerado um %s2_expert.[COLOR_REVERT]</Portuguese>
+		<French>[COLOR_POSITIVE_TEXT]%s1_city :  Un colon libre avec de l'expérience dans sa profession a acquis assez de compétences pour être tenu pour %s2_expert.[COLOR_REVERT]</French>
+		<German>[COLOR_POSITIVE_TEXT]%s1_city : Ein Freier Kolonist, der lange in seinem Beruf gearbeitet hat, hat nun genug Wissen erlangt, um als %s2_expert zu gelten.[COLOR_REVERT]</German>
+		<Russian>[COLOR_POSITIVE_TEXT]%s1_city : Свободный колонист, долго трудившийся по своей профессии, теперь получил достаточно знаний, чтобы стать %s2_expert.[COLOR_REVERT]</Russian>
+		<Hungarian>[COLOR_POSITIVE_TEXT]%s1_city : Egy szabad telepes, aki sokáig dolgozott a szakmájában, már elég tudásra tett szert ahhoz, hogy %s2_expert legyen.[COLOR_REVERT]</Hungarian>
 	</TEXT>
 	<TEXT>
 		<Tag>TXT_KEY_LBD_FREE</Tag>
-		<English>An unfree colonist has earned his [COLOR_POSITIVE_TEXT]freedom[COLOR_REVERT] through hard work.</English>
-		<Portuguese>Um colono não-livre conquistou sua [COLOR_POSITIVE_TEXT]liberdade[COLOR_REVERT] através de trabalho duro.</Portuguese>
-		<French>Un colon sous servitude a gagné sa [COLOR_POSITIVE_TEXT]liberté[COLOR_REVERT] en travaillant dur.</French>
-		<German>Ein Unfreier hat sich durch harte Arbeit seine [COLOR_POSITIVE_TEXT]Freiheit[COLOR_REVERT] verdient.</German>
-		<Russian>Несвободный колонист тяжелым трудом заработал себе [COLOR_POSITIVE_TEXT]свободу[COLOR_REVERT].</Russian>
-		<Hungarian>Egy nem szabad lakos kemény munkával kiérdemelte a [COLOR_POSITIVE_TEXT]szabadságát[COLOR_REVERT].</Hungarian>
+		<English>[COLOR_POSITIVE_TEXT]An unfree colonist has earned his freedom through hard work.[COLOR_REVERT]</English>
+		<Portuguese>[COLOR_POSITIVE_TEXT]Um colono não-livre conquistou sua liberdade através de trabalho duro.[COLOR_REVERT]</Portuguese>
+		<French>[COLOR_POSITIVE_TEXT]Un colon sous servitude a gagné sa liberté en travaillant dur.[COLOR_REVERT]</French>
+		<German>[COLOR_POSITIVE_TEXT]Ein Unfreier hat sich durch harte Arbeit seine Freiheit verdient.[COLOR_REVERT]</German>
+		<Russian>[COLOR_POSITIVE_TEXT]Несвободный колонист тяжелым трудом заработал себе свободу.[COLOR_REVERT]</Russian>
+		<Hungarian>[COLOR_POSITIVE_TEXT]Egy nem szabad lakos kemény munkával kiérdemelte a szabadságát.[COLOR_REVERT]</Hungarian>
 	</TEXT>
 	<TEXT>
 		<Tag>TXT_KEY_LBD_FREE_IN_CITY</Tag>
-		<English>[COLOR_POSITIVE_TEXT]%s1_city : [COLOR_REVERT]An unfree colonist has earned his freedom through hard work.</English>
-		<Portuguese>[COLOR_POSITIVE_TEXT]%s1_city : [COLOR_REVERT]Um colono não-livre conquistou sua liberdade através do trabalho duro.</Portuguese>
-		<French>[COLOR_POSITIVE_TEXT]%s1_city : [COLOR_REVERT] Un colon sous servitude a gagné sa liberté en travaiilant dur.</French>
-		<German>[COLOR_POSITIVE_TEXT]%s1_city : [COLOR_REVERT]Ein Unfreier hat sich durch harte Arbeit seine Freiheit verdient.</German>
-		<Russian>[COLOR_POSITIVE_TEXT]%s1_city : [COLOR_REVERT]Несвободный колонист добился освобождения своим упорным трудом.</Russian>
-		<Hungarian>[COLOR_POSITIVE_TEXT]%s1_city : [COLOR_REVERT]A nem szabad lakos kemény munkával kiérdemelte a szabadságát.</Hungarian>
+		<English>[COLOR_POSITIVE_TEXT]%s1_city : An unfree colonist has earned his freedom through hard work.[COLOR_REVERT]</English>
+		<Portuguese>[COLOR_POSITIVE_TEXT]%s1_city : Um colono não-livre conquistou sua liberdade através do trabalho duro.[COLOR_REVERT]</Portuguese>
+		<French>[COLOR_POSITIVE_TEXT]%s1_city :  Un colon sous servitude a gagné sa liberté en travaiilant dur.[COLOR_REVERT]</French>
+		<German>[COLOR_POSITIVE_TEXT]%s1_city : Ein Unfreier hat sich durch harte Arbeit seine Freiheit verdient.[COLOR_REVERT]</German>
+		<Russian>[COLOR_POSITIVE_TEXT]%s1_city : Несвободный колонист добился освобождения своим упорным трудом.[COLOR_REVERT]</Russian>
+		<Hungarian>[COLOR_POSITIVE_TEXT]%s1_city : A nem szabad lakos kemény munkával kiérdemelte a szabadságát.[COLOR_REVERT]</Hungarian>
 	</TEXT>
 	<TEXT>
 		<Tag>TXT_KEY_LBD_ESCAPE</Tag>
-		<English>[COLOR_WARNING_TEXT]%s1_city : [COLOR_REVERT]An unfree colonist has disappeared. We suspect he's fled into the wilderness.</English>
-		<Portuguese>[COLOR_WARNING_TEXT]%s1_city : [COLOR_REVERT]Um colono não-livre desapareceu. Suspeitamos que ele fugiu para o deserto.</Portuguese>
-		<French>[COLOR_WARNING_TEXT]%s1_city : [COLOR_REVERT] Un captif a disparu. On soupçonne qu'il a fui dans la nature.</French>
-		<German>[COLOR_WARNING_TEXT]%s1_city : [COLOR_REVERT]Ein Unfreier ist verschwunden. Man vermutet, dass er in die Wildnis geflohen ist.</German>
-		<Russian>[COLOR_WARNING_TEXT]%s1_city : [COLOR_REVERT]Несвободный колонист сбежал из колонии! Срочно собрать поисковую партию, он не мог далеко уйти!</Russian>
-		<Hungarian>[COLOR_WARNING_TEXT]%s1_city : [COLOR_REVERT]Eltűnt egy nem szabad telepes. A gyanú szerint a vadonba menekült.</Hungarian>
+		<English>[COLOR_RED]%s1_city : An unfree colonist has disappeared. We suspect he's fled into the wilderness.[COLOR_REVERT]</English>
+		<Portuguese>[COLOR_RED]%s1_city : Um colono não-livre desapareceu. Suspeitamos que ele fugiu para o deserto.[COLOR_REVERT]</Portuguese>
+		<French>[COLOR_RED]%s1_city :  Un captif a disparu. On soupçonne qu'il a fui dans la nature.[COLOR_REVERT]</French>
+		<German>[COLOR_RED]%s1_city : Ein Unfreier ist verschwunden. Man vermutet, dass er in die Wildnis geflohen ist.[COLOR_REVERT]</German>
+		<Russian>[COLOR_RED]%s1_city : Несвободный колонист сбежал из колонии! Срочно собрать поисковую партию, он не мог далеко уйти![COLOR_REVERT]</Russian>
+		<Hungarian>[COLOR_RED]%s1_city : Eltűnt egy nem szabad telepes. A gyanú szerint a vadonba menekült.[COLOR_REVERT]</Hungarian>
 	</TEXT>
 	<TEXT>
 		<Tag>TXT_KEY_LBD_REVOLT</Tag>
-		<English>[COLOR_WARNING_TEXT]%s1_city : [COLOR_REVERT]An unfree colonist has revolted. We believe he's fled into the wilderness.</English>
-		<Portuguese>[COLOR_WARNING_TEXT]%s1_city : [COLOR_REVERT]Um colono não-livre se revoltou. Acreditamos que ele fugiu para o deserto.</Portuguese>
-		<French>[COLOR_WARNING_TEXT]%s1_city : [COLOR_REVERT] Un captif s'est soulevé. On soupçonne qu'il a fui dans la nature.</French>
-		<German>[COLOR_WARNING_TEXT]%s1_city : [COLOR_REVERT]Ein Unfreier hat revoltiert. Man vermutet, dass er in die Wildnis geflohen ist.</German>
-		<Russian>[COLOR_WARNING_TEXT]%s1_city : [COLOR_REVERT]Несвободный колонист взбунтовался, где-то раздобыл оружие и сбежал из колонии! Все, кто свободен от работ, к оружию! Убьем негодяя!</Russian>
-		<Hungarian>[COLOR_WARNING_TEXT]%s1_city : [COLOR_REVERT]Egy nem szabad telepes fellázadt. Úgy vélik, hogy a vadonba menekült.</Hungarian>
+		<English>[COLOR_RED]%s1_city : An unfree colonist has revolted. We believe he's fled into the wilderness.[COLOR_REVERT]</English>
+		<Portuguese>[COLOR_RED]%s1_city : Um colono não-livre se revoltou. Acreditamos que ele fugiu para o deserto.[COLOR_REVERT]</Portuguese>
+		<French>[COLOR_RED]%s1_city :  Un captif s'est soulevé. On soupçonne qu'il a fui dans la nature.[COLOR_REVERT]</French>
+		<German>[COLOR_RED]%s1_city : Ein Unfreier hat revoltiert. Man vermutet, dass er in die Wildnis geflohen ist.[COLOR_REVERT]</German>
+		<Russian>[COLOR_RED]%s1_city : Несвободный колонист взбунтовался, где-то раздобыл оружие и сбежал из колонии! Все, кто свободен от работ, к оружию! Убьем негодяя![COLOR_REVERT]</Russian>
+		<Hungarian>[COLOR_RED]%s1_city : Egy nem szabad telepes fellázadt. Úgy vélik, hogy a vadonba menekült.[COLOR_REVERT]</Hungarian>
 	</TEXT>
 	<TEXT>
 		<Tag>TXT_KEY_WTP_TRAVEL_ETA</Tag>
@@ -1784,12 +1790,12 @@
 	</TEXT>
 	<TEXT>
 		<Tag>TXT_KEY_LBD_VETERAN_BY_MILITARY_SERVICE</Tag>
-		<English>[COLOR_POSITIVE_TEXT]A free colonist has survived enough combat to now be a [COLOR_REVERT][COLOR_UNIT_TEXT]%s1_expert[COLOR_REVERT]</English>
-		<Portuguese>[COLOR_POSITIVE_TEXT]Um colono livre sobreviveu a combates suficientes para agora ser um [COLOR_REVERT][COLOR_UNIT_TEXT]%s1_expert[COLOR_REVERT]</Portuguese>
-		<French>[COLOR_POSITIVE_TEXT]Un colon libre a gagné suffisamment d'expérience pour devenir [COLOR_REVERT][COLOR_UNIT_TEXT]%s1_expert[COLOR_REVERT]</French>
-		<German>[COLOR_POSITIVE_TEXT]Ein Freier Kolonist hat im Kampf genug Erfahrung gesammelt, um jetzt als [COLOR_REVERT][COLOR_UNIT_TEXT]%s1_expert[COLOR_REVERT][COLOR_POSITIVE_TEXT] zu gelten.[COLOR_REVERT]</German>
-		<Russian>[COLOR_POSITIVE_TEXT]Свободный колонист набрал в боях достаточно опыта, чтобы стать [COLOR_REVERT][COLOR_UNIT_TEXT]%s1_expert[COLOR_REVERT]</Russian>
-		<Hungarian>[COLOR_POSITIVE_TEXT]Egy szabad telepes elég tapasztalatot szerzett a harcok során ahhoz, hogy [COLOR_REVERT][COLOR_UNIT_TEXT]%s1_expert[COLOR_REVERT] legyen.</Hungarian>
+		<English>[COLOR_POSITIVE_TEXT]A free colonist has survived enough combat to now be a %s1_expert[COLOR_REVERT]</English>
+		<Portuguese>[COLOR_POSITIVE_TEXT]Um colono livre sobreviveu a combates suficientes para agora ser um %s1_expert[COLOR_REVERT]</Portuguese>
+		<French>[COLOR_POSITIVE_TEXT]Un colon libre a gagné suffisamment d'expérience pour devenir %s1_expert[COLOR_REVERT]</French>
+		<German>[COLOR_POSITIVE_TEXT]Ein Freier Kolonist hat im Kampf genug Erfahrung gesammelt, um jetzt als %s1_expert zu gelten.[COLOR_REVERT]</German>
+		<Russian>[COLOR_POSITIVE_TEXT]Свободный колонист набрал в боях достаточно опыта, чтобы стать %s1_expert[COLOR_REVERT]</Russian>
+		<Hungarian>[COLOR_POSITIVE_TEXT]Egy szabad telepes elég tapasztalatot szerzett a harcok során ahhoz, hogy %s1_expert legyen.[COLOR_REVERT]</Hungarian>
 	</TEXT>
 	<TEXT>
 		<Tag>TXT_KEY_LBD_FREE_BY_MILITARY_SERVICE</Tag>
@@ -3789,10 +3795,199 @@
 		<German>Maintain-Level</German>
 		<Russian>Поддерживаемый уровень</Russian>
 	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_WTP_SURPLUS_SOLD</Tag>
+		<English>%s1_city : Due to limited storage capacity a surplus was sold: %s2_yields for a total of %d3[ICON_GOLD].</English>
+		<German>%s1_city : Wegen begrenzter Lagerkapazität wurde ein Überschuss verkauft: %s2_yields für insgesamt %d3[ICON_GOLD].</German>
+		<Russian>%s1_city : из-за ограниченной ёмкости хранилища излишки проданы: %s2_yields на сумму %d3[ICON_GOLD].</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_WTP_SURPLUS_LOST</Tag>
+		<English>[COLOR_RED]%s1_city[COLOR_REVERT] : Lost due to limited storage capacity: %s2_yields</English>
+		<German>[COLOR_RED]%s1_city[COLOR_REVERT] : Wegen begrenzter Lagerkapazität verloren gegangen: %s2_yields</German>
+		<Russian>[COLOR_RED]%s1_city[COLOR_REVERT] : потеряно из-за ограниченной ёмкости хранилища: %s2_yields</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_WTP_NO_RAW_AMOUNT</Tag>
+		<English>[COLOR_RED]%s1_city[COLOR_REVERT] : Production stopped, [COLOR_RED]%d4%F2_yield_icon per turn[COLOR_REVERT] missing to produce %F3_yield_icon</English>
+		<German>[COLOR_RED]%s1_city[COLOR_REVERT] : Produktion steht still, es fehlen [COLOR_RED]%d4%F2_yield_icon pro Runde[COLOR_REVERT] für die Produktion von %F3_yield_icon</German>
+		<Russian>[COLOR_RED]%s1_city[COLOR_REVERT] : производство остановлено, не хватает [COLOR_RED]%d4%F2_yield_icon в ход[COLOR_REVERT] для производства %F3_yield_icon</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_WTP_REDUCED_RAW_AMOUNT</Tag>
+		<English>[COLOR_RED]%s1_city[COLOR_REVERT] : Production reduced, [COLOR_RED]%d4%F2_yield_icon per turn[COLOR_REVERT] missing for the full production of %F3_yield_icon</English>
+		<German>[COLOR_RED]%s1_city[COLOR_REVERT] : Produktion verringert, es fehlen [COLOR_RED]%d4%F2_yield_icon pro Runde[COLOR_REVERT] für die volle Produktion von %F3_yield_icon</German>
+		<Russian>[COLOR_RED]%s1_city[COLOR_REVERT] : производство снижено, не хватает [COLOR_RED]%d4%F2_yield_icon в ход[COLOR_REVERT] для полного производства %F3_yield_icon</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_WTP_MESSAGE_PANEL_MORE</Tag>
+		<English>[COLOR_FONT_CREAM]%d1_Num older messages: click to see them (page %d2_Num of %d3_Num)[COLOR_REVERT]</English>
+		<German>[COLOR_FONT_CREAM]%d1_Num ältere Meldungen: Klick zum Anzeigen (Seite %d2_Num von %d3_Num)[COLOR_REVERT]</German>
+		<Russian>[COLOR_FONT_CREAM]Более старых сообщений: %d1_Num. Щёлкните, чтобы увидеть их (страница %d2_Num из %d3_Num)[COLOR_REVERT]</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_WTP_MESSAGE_PANEL_PREVIOUS</Tag>
+		<English>[COLOR_FONT_CREAM]Show the messages of the previous turn[COLOR_REVERT]</English>
+		<German>[COLOR_FONT_CREAM]Meldungen der vorherigen Runde anzeigen[COLOR_REVERT]</German>
+		<Russian>[COLOR_FONT_CREAM]Показать сообщения предыдущего хода[COLOR_REVERT]</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_WTP_MESSAGE_PANEL_CURRENT</Tag>
+		<English>[COLOR_FONT_CREAM]Back to the messages of this turn[COLOR_REVERT]</English>
+		<German>[COLOR_FONT_CREAM]Zurück zu den Meldungen dieser Runde[COLOR_REVERT]</German>
+		<Russian>[COLOR_FONT_CREAM]Назад к сообщениям этого хода[COLOR_REVERT]</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_WTP_MESSAGE_PANEL_PREVIOUS_HEADER</Tag>
+		<English>[COLOR_FONT_CREAM]Previous messages: %d1_Num[COLOR_REVERT]</English>
+		<German>[COLOR_FONT_CREAM]Frühere Meldungen: %d1_Num[COLOR_REVERT]</German>
+		<Russian>[COLOR_FONT_CREAM]Прежние сообщения: %d1_Num[COLOR_REVERT]</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_WTP_MESSAGE_PANEL_AUTO_HELP</Tag>
+		<English>[COLOR_HIGHLIGHT_TEXT]Auto expand[COLOR_REVERT][NEWLINE]Click: the message panel opens expanded at the start of every turn (on) or stays collapsed (off).[NEWLINE]Move the panel: hold Ctrl and Shift and press W, A, S, D (two keys: diagonal).[NEWLINE]Ctrl+Shift+Q: back to the default place.[NEWLINE]Position: %d1, %d2</English>
+		<German>[COLOR_HIGHLIGHT_TEXT]Auto-Ausklappen[COLOR_REVERT][NEWLINE]Klick: Das Meldungs-Panel öffnet zu Beginn jeder Runde ausgeklappt (an) oder bleibt eingeklappt (aus).[NEWLINE]Panel verschieben: Strg und Umschalt gedrückt halten und W, A, S, D drücken (zwei Tasten: diagonal).[NEWLINE]Strg+Umschalt+Q: zurück auf die Standardposition.[NEWLINE]Position: %d1, %d2</German>
+		<Russian>[COLOR_HIGHLIGHT_TEXT]Автоматическое разворачивание[COLOR_REVERT][NEWLINE]Щелчок: панель сообщений в начале каждого хода открывается развёрнутой (вкл.) или остаётся свёрнутой (выкл.).[NEWLINE]Переместить панель: удерживайте Ctrl и Shift и нажимайте W, A, S, D (две клавиши: по диагонали).[NEWLINE]Ctrl+Shift+Q: вернуть на место по умолчанию.[NEWLINE]Положение: %d1, %d2</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_WTP_MESSAGE_PANEL_WPS_LAND</Tag>
+		<English>List WPs: land</English>
+		<German>WP-Liste: Land</German>
+		<Russian>Список путевых точек: суша</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_WTP_MESSAGE_PANEL_WPS_SEA</Tag>
+		<English>List WPs: sea</English>
+		<German>WP-Liste: See</German>
+		<Russian>Список путевых точек: море</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_WTP_MESSAGE_PANEL_WPS_OFF</Tag>
+		<English>List WPs</English>
+		<German>WP-Liste</German>
+		<Russian>Список путевых точек</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_WTP_MESSAGE_PANEL_WPS_HEADER</Tag>
+		<English>[COLOR_FONT_CREAM]Waypoints: %d1_Num[COLOR_REVERT]</English>
+		<German>[COLOR_FONT_CREAM]Wegpunkte: %d1_Num[COLOR_REVERT]</German>
+		<Russian>[COLOR_FONT_CREAM]Путевые точки: %d1_Num[COLOR_REVERT]</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_WTP_MESSAGE_PANEL_WPS_EMPTY</Tag>
+		<English>[COLOR_FONT_CREAM]No waypoints set yet[COLOR_REVERT]</English>
+		<German>[COLOR_FONT_CREAM]Noch keine Wegpunkte gesetzt[COLOR_REVERT]</German>
+		<Russian>[COLOR_FONT_CREAM]Путевые точки ещё не заданы[COLOR_REVERT]</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_WTP_MESSAGE_PANEL_MORE_HELP</Tag>
+		<English>[COLOR_HIGHLIGHT_TEXT]Next page[COLOR_REVERT][NEWLINE]Left click: the next page (after the last page the list starts again with the first one).[NEWLINE]Right click: the page before (before the first page: the last one).</English>
+		<German>[COLOR_HIGHLIGHT_TEXT]Nächste Seite[COLOR_REVERT][NEWLINE]Linksklick: die nächste Seite (nach der letzten Seite beginnt die Liste wieder mit der ersten).[NEWLINE]Rechtsklick: die Seite davor (vor der ersten Seite: die letzte).</German>
+		<Russian>[COLOR_HIGHLIGHT_TEXT]Следующая страница[COLOR_REVERT][NEWLINE]Щелчок левой кнопкой: следующая страница (после последней список начинается с первой).[NEWLINE]Щелчок правой кнопкой: предыдущая страница (перед первой: последняя).</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_WTP_MESSAGE_PANEL_MORE_QUESTS_HELP</Tag>
+		<English>[COLOR_HIGHLIGHT_TEXT]Colors of the quests[COLOR_REVERT][NEWLINE][COLOR_YELLOW]Yellow[COLOR_REVERT]: your own quests (the ones you can fulfill), the most recently updated first.[NEWLINE][COLOR_PLAYER_ORANGE]Orange[COLOR_REVERT]: races of other nations (you only see the standings), after your own quests. The tooltip of the title names the nations.</English>
+		<German>[COLOR_HIGHLIGHT_TEXT]Farben der Quests[COLOR_REVERT][NEWLINE][COLOR_YELLOW]Gelb[COLOR_REVERT]: deine eigenen Quests (die du erfüllen kannst), die zuletzt aktualisierten zuerst.[NEWLINE][COLOR_PLAYER_ORANGE]Orange[COLOR_REVERT]: Rennen anderer Nationen (du siehst nur den Stand), hinter deinen eigenen Quests. Der Tooltip der Überschrift nennt die Nationen.</German>
+		<Russian>[COLOR_HIGHLIGHT_TEXT]Цвета заданий[COLOR_REVERT][NEWLINE][COLOR_YELLOW]Жёлтый[COLOR_REVERT]: ваши собственные задания (те, которые вы можете выполнить), сначала недавно обновлённые.[NEWLINE][COLOR_PLAYER_ORANGE]Оранжевый[COLOR_REVERT]: состязания других наций (видна только их позиция), после ваших заданий. Подсказка заголовка называет нации.</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_WTP_MESSAGE_PANEL_QUESTS_MORE</Tag>
+		<English>[COLOR_FONT_CREAM]More quests: click for the next page (%d1_Num of %d2_Num)[COLOR_REVERT]</English>
+		<German>[COLOR_FONT_CREAM]Weitere Quests: Klick für die nächste Seite (%d1_Num von %d2_Num)[COLOR_REVERT]</German>
+		<Russian>[COLOR_FONT_CREAM]Ещё задания: щёлкните, чтобы перейти на следующую страницу (%d1_Num из %d2_Num)[COLOR_REVERT]</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_WTP_MESSAGE_PANEL_QUESTS_NEXT</Tag>
+		<English>[COLOR_FONT_CREAM]Click for the next quest (%d1_Num of %d2_Num)[COLOR_REVERT]</English>
+		<German>[COLOR_FONT_CREAM]Klick für die nächste Quest (%d1_Num von %d2_Num)[COLOR_REVERT]</German>
+		<Russian>[COLOR_FONT_CREAM]Щёлкните для следующего задания (%d1_Num из %d2_Num)[COLOR_REVERT]</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_WTP_MESSAGE_PANEL_WPS_MORE</Tag>
+		<English>[COLOR_FONT_CREAM]More waypoints: click for the next page (%d1_Num of %d2_Num)[COLOR_REVERT]</English>
+		<German>[COLOR_FONT_CREAM]Weitere Wegpunkte: Klick für die nächste Seite (%d1_Num von %d2_Num)[COLOR_REVERT]</German>
+		<Russian>[COLOR_FONT_CREAM]Ещё путевые точки: щёлкните, чтобы перейти на следующую страницу (%d1_Num из %d2_Num)[COLOR_REVERT]</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_WTP_MESSAGE_PANEL_WPS_KIND_LAND</Tag>
+		<English>waypoint of the land units</English>
+		<German>Wegpunkt der Landeinheiten</German>
+		<Russian>путевая точка наземных юнитов</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_WTP_MESSAGE_PANEL_WPS_KIND_SEA</Tag>
+		<English>waypoint of the ships</English>
+		<German>Wegpunkt der Schiffe</German>
+		<Russian>путевая точка кораблей</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_WTP_MESSAGE_PANEL_WPS_HELP</Tag>
+		<English>[COLOR_HIGHLIGHT_TEXT]%s1_Name[COLOR_REVERT] (%s2_Kind)[NEWLINE]Left click: show the place on the map[NEWLINE]Right click: rename[NEWLINE]Shift + right click: delete</English>
+		<German>[COLOR_HIGHLIGHT_TEXT]%s1_Name[COLOR_REVERT] (%s2_Kind)[NEWLINE]Linksklick: Ort auf der Karte zeigen[NEWLINE]Rechtsklick: umbenennen[NEWLINE]Umschalt + Rechtsklick: löschen</German>
+		<Russian>[COLOR_HIGHLIGHT_TEXT]%s1_Name[COLOR_REVERT] (%s2_Kind)[NEWLINE]Щелчок левой кнопкой: показать место на карте[NEWLINE]Щелчок правой кнопкой: переименовать[NEWLINE]Shift + щелчок правой кнопкой: удалить</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_WTP_MESSAGE_PEDIA_HELP</Tag>
+		<English>Left click: show the place on the map[NEWLINE]Right click: Colopedia - [COLOR_HIGHLIGHT_TEXT]%s1[COLOR_REVERT]</English>
+		<German>Linksklick: Ort auf der Karte zeigen[NEWLINE]Rechtsklick: Colopedia - [COLOR_HIGHLIGHT_TEXT]%s1[COLOR_REVERT]</German>
+		<Russian>Щелчок левой кнопкой: показать место на карте[NEWLINE]Щелчок правой кнопкой: Колопедия - [COLOR_HIGHLIGHT_TEXT]%s1[COLOR_REVERT]</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_WTP_MESSAGE_CONTACT_HELP</Tag>
+		<English>Left click: show the place on the map[NEWLINE]Right click: talk to [COLOR_HIGHLIGHT_TEXT]%s1[COLOR_REVERT]</English>
+		<German>Linksklick: Ort auf der Karte zeigen[NEWLINE]Rechtsklick: mit [COLOR_HIGHLIGHT_TEXT]%s1[COLOR_REVERT] sprechen</German>
+		<Russian>Щелчок левой кнопкой: показать место на карте[NEWLINE]Щелчок правой кнопкой: поговорить с [COLOR_HIGHLIGHT_TEXT]%s1[COLOR_REVERT]</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_WTP_MESSAGE_FATHER_HELP</Tag>
+		<English>Left click: open the founding fathers ([COLOR_HIGHLIGHT_TEXT]%s1[COLOR_REVERT])</English>
+		<German>Linksklick: Gründerväter öffnen ([COLOR_HIGHLIGHT_TEXT]%s1[COLOR_REVERT])</German>
+		<Russian>Щелчок левой кнопкой: открыть отцов-основателей ([COLOR_HIGHLIGHT_TEXT]%s1[COLOR_REVERT])</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_WTP_MESSAGE_SHIP_HELP</Tag>
+		<English>Left click: jump to the ship [COLOR_HIGHLIGHT_TEXT]%s1[COLOR_REVERT][NEWLINE]Right click: show the village on the map</English>
+		<German>Linksklick: zum Schiff [COLOR_HIGHLIGHT_TEXT]%s1[COLOR_REVERT] springen[NEWLINE]Rechtsklick: das Dorf auf der Karte zeigen</German>
+		<Russian>Щелчок левой кнопкой: перейти к кораблю [COLOR_HIGHLIGHT_TEXT]%s1[COLOR_REVERT][NEWLINE]Щелчок правой кнопкой: показать деревню на карте</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_WTP_MESSAGE_UNIT_HELP</Tag>
+		<English>Right click: go to [COLOR_HIGHLIGHT_TEXT]%s1[COLOR_REVERT] (where the unit is now)[NEWLINE]Left click: show the place of the message on the map</English>
+		<German>Rechtsklick: zu [COLOR_HIGHLIGHT_TEXT]%s1[COLOR_REVERT] springen (wo die Einheit jetzt ist)[NEWLINE]Linksklick: den Ort der Nachricht auf der Karte zeigen</German>
+		<Russian>Щелчок правой кнопкой: перейти к [COLOR_HIGHLIGHT_TEXT]%s1[COLOR_REVERT] (где сейчас отряд)[NEWLINE]Щелчок левой кнопкой: показать место сообщения на карте</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_WTP_MESSAGE_PEDIA_HELP2</Tag>
+		<English>Ctrl + right click: Colopedia - [COLOR_HIGHLIGHT_TEXT]%s1[COLOR_REVERT]</English>
+		<German>Strg + Rechtsklick: Colopedia - [COLOR_HIGHLIGHT_TEXT]%s1[COLOR_REVERT]</German>
+		<Russian>Ctrl + щелчок правой кнопкой: Колопедия - [COLOR_HIGHLIGHT_TEXT]%s1[COLOR_REVERT]</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_WTP_MESSAGE_CONCEPT_WORDS</Tag>
+		<English>happi=CONCEPT_HAPPINESS_UNHAPPINESS;unhappi=CONCEPT_HAPPINESS_UNHAPPINESS;educat=CONCEPT_TRAINING;grow=CONCEPT_FOOD;well-fed=CONCEPT_FOOD;fed=CONCEPT_FOOD;famine=CONCEPT_FOOD;starv=CONCEPT_FOOD;healthy=CONCEPT_HEALTH;sick=CONCEPT_HEALTH;disease=CONCEPT_HEALTH;rebel=CONCEPT_REBEL_SENTIMENT;independence=CONCEPT_INDEPENDENCE_WAR;tax=CONCEPT_TAX_RATE;storm=CONCEPT_WINDS_AND_STORMS;hurricane=CONCEPT_WINDS_AND_STORMS;pirat=CONCEPT_SMUGGLING;smuggl=CONCEPT_SMUGGLING;domestic=CONCEPT_DOMESTIC_MARKETS;missionar=CONCEPT_MISSIONARIES;emigrat=CONCEPT_IMMIGRATION;immigrat=CONCEPT_IMMIGRATION;upkeep=CONCEPT_MILITARY_UPKEEP;monaster=CONCEPT_MONASTERIES;livestock=CONCEPT_CATTLE_OR_SHEEP_BREEDING;whal=CONCEPT_WHALING;storage=CONCEPT_NEW_STORAGE;specialist=CONCEPT_SPECIALISTS;founding father=CONCEPT_FATHERS;raid=CONCEPT_NATIVES;forced labo=CONCEPT_SLAVES;slave=CONCEPT_SLAVES;servant=CONCEPT_SLAVES;unhealth=CONCEPT_HEALTH;fresh water=CONCEPT_HEALTH;defense bonus=CONCEPT_COMBAT;defence bonus=CONCEPT_COMBAT;barracks=CONCEPT_NEW_BARRACKS_SYSTEM;withdrawal=CONCEPT_COMBAT;withdraw=CONCEPT_COMBAT;fortify bonus=CONCEPT_COMBAT;social status=CONCEPT_TRAINING;harbour space=CONCEPT_NEW_HARBOUR_SYSTEM;harbor space=CONCEPT_NEW_HARBOUR_SYSTEM;ignores border=CONCEPT_BORDERS</English>
+		<German>zufrieden=CONCEPT_HAPPINESS_UNHAPPINESS;unzufrieden=CONCEPT_HAPPINESS_UNHAPPINESS;glück=CONCEPT_HAPPINESS_UNHAPPINESS;bildung=CONCEPT_TRAINING;ausbildung=CONCEPT_TRAINING;wachs=CONCEPT_FOOD;wächst=CONCEPT_FOOD;ernährt=CONCEPT_FOOD;hungersnot=CONCEPT_FOOD;verhungert=CONCEPT_FOOD;gesund=CONCEPT_HEALTH;krank=CONCEPT_HEALTH;seuche=CONCEPT_HEALTH;rebell=CONCEPT_REBEL_SENTIMENT;unabhängigkeit=CONCEPT_INDEPENDENCE_WAR;steuer=CONCEPT_TAX_RATE;sturm=CONCEPT_WINDS_AND_STORMS;orkan=CONCEPT_WINDS_AND_STORMS;pirat=CONCEPT_SMUGGLING;schmuggel=CONCEPT_SMUGGLING;binnen=CONCEPT_DOMESTIC_MARKETS;missionar=CONCEPT_MISSIONARIES;auswander=CONCEPT_IMMIGRATION;unterhalt=CONCEPT_MILITARY_UPKEEP;kloster=CONCEPT_MONASTERIES;vieh=CONCEPT_CATTLE_OR_SHEEP_BREEDING;walfang=CONCEPT_WHALING;lager=CONCEPT_NEW_STORAGE;spezialist=CONCEPT_SPECIALISTS;gründervater=CONCEPT_FATHERS;überfall=CONCEPT_NATIVES;stoßtrupp=CONCEPT_NATIVES;eindringling=CONCEPT_NATIVES;zwangsarbeit=CONCEPT_SLAVES;sklav=CONCEPT_SLAVES;leibeigen=CONCEPT_SLAVES;ungesund=CONCEPT_HEALTH;süßwasser=CONCEPT_HEALTH;defensivbonus=CONCEPT_COMBAT;verteidigungsbonus=CONCEPT_COMBAT;kasernenplatz=CONCEPT_NEW_BARRACKS_SYSTEM;kasernenplätze=CONCEPT_NEW_BARRACKS_SYSTEM;rückzug=CONCEPT_COMBAT;verschanzungsbonus=CONCEPT_COMBAT;sozialer status=CONCEPT_TRAINING;ankerplätze=CONCEPT_NEW_HARBOUR_SYSTEM;ankerplatz=CONCEPT_NEW_HARBOUR_SYSTEM;ignoriert grenz=CONCEPT_BORDERS</German>
+		<Russian>счастл=CONCEPT_HAPPINESS_UNHAPPINESS;несчастн=CONCEPT_HAPPINESS_UNHAPPINESS;недовольн=CONCEPT_HAPPINESS_UNHAPPINESS;довольн=CONCEPT_HAPPINESS_UNHAPPINESS;обучен=CONCEPT_TRAINING;образован=CONCEPT_TRAINING;рост=CONCEPT_FOOD;растёт=CONCEPT_FOOD;вырос=CONCEPT_FOOD;сыт=CONCEPT_FOOD;голод=CONCEPT_FOOD;здоров=CONCEPT_HEALTH;болезн=CONCEPT_HEALTH;больн=CONCEPT_HEALTH;эпидеми=CONCEPT_HEALTH;протестн=CONCEPT_REBEL_SENTIMENT;мятеж=CONCEPT_REBEL_SENTIMENT;бунт=CONCEPT_REBEL_SENTIMENT;повстан=CONCEPT_REBEL_SENTIMENT;независимост=CONCEPT_INDEPENDENCE_WAR;налог=CONCEPT_TAX_RATE;шторм=CONCEPT_WINDS_AND_STORMS;ураган=CONCEPT_WINDS_AND_STORMS;буря=CONCEPT_WINDS_AND_STORMS;бури=CONCEPT_WINDS_AND_STORMS;бурю=CONCEPT_WINDS_AND_STORMS;бурей=CONCEPT_WINDS_AND_STORMS;пират=CONCEPT_SMUGGLING;контрабанд=CONCEPT_SMUGGLING;внутренн=CONCEPT_DOMESTIC_MARKETS;миссионер=CONCEPT_MISSIONARIES;эмигр=CONCEPT_IMMIGRATION;иммигр=CONCEPT_IMMIGRATION;содержани=CONCEPT_MILITARY_UPKEEP;монастыр=CONCEPT_MONASTERIES;скотовод=CONCEPT_CATTLE_OR_SHEEP_BREEDING;разведени=CONCEPT_CATTLE_OR_SHEEP_BREEDING;китобо=CONCEPT_WHALING;хранилищ=CONCEPT_NEW_STORAGE;специалист=CONCEPT_SPECIALISTS;отцы основател=CONCEPT_FATHERS;отцов основател=CONCEPT_FATHERS;отца основател=CONCEPT_FATHERS;отцу основател=CONCEPT_FATHERS;набег=CONCEPT_NATIVES;рейд=CONCEPT_NATIVES;принудительн=CONCEPT_SLAVES;рабств=CONCEPT_SLAVES;рабов=CONCEPT_SLAVES;рабы=CONCEPT_SLAVES;раба=CONCEPT_SLAVES;рабом=CONCEPT_SLAVES;кабальн=CONCEPT_SLAVES;слуг=CONCEPT_SLAVES</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_WTP_QUEST_OTHERS_TIP</Tag>
+		<English>This is not your own quest. The race runs for: %s1.
+You get your own quest as soon as your own sales reach the starting amount.</English>
+		<German>Das ist nicht dein eigener Auftrag. Das Rennen läuft für: %s1.
+Deinen eigenen Auftrag bekommst du, sobald deine eigenen Verkäufe die Startmenge erreichen.</German>
+		<Russian>Это не ваше собственное задание. Гонка идёт для: %s1.
+Собственное задание вы получите, как только ваши продажи достигнут стартового количества.</Russian>
+	</TEXT>
 		<Tag>TXT_KEY_WTP_TIP_STORED_COLORS</Tag>
 		<Tag>TXT_KEY_WTP_TIP_PRODUCED_LEGEND_MISSING</Tag>
 		<Tag>TXT_KEY_WTP_TIP_PRODUCED_LEGEND_IMPORT</Tag>
 		<Tag>TXT_KEY_WTP_TIP_PRODUCED_LEGEND_IMPORT_SET</Tag>
+	<TEXT>
+		<Tag>TXT_KEY_WTP_TIP_PEDIA_LIST</Tag>
+		<English>[COLOR:140:255:40:255]All hits (Shift + mouse wheel: choose):[COLOR_REVERT]</English>
+		<German>[COLOR:140:255:40:255]Alle Treffer (Shift + Mausrad: auswählen):[COLOR_REVERT]</German>
+		<Russian>[COLOR:140:255:40:255]Все совпадения (Shift + колесо мыши: выбрать):[COLOR_REVERT]</Russian>
+	</TEXT>
 	<TEXT>
 		<Tag>TXT_KEY_WTP_TIP_TOTAL_ALL</Tag>
 		<English>In circulation: %d1 (of it %d2 in cargo)</English>
@@ -3818,9 +4013,75 @@
 		<Russian>В перевозке: %d1</Russian>
 	</TEXT>
 	<TEXT>
+		<Tag>TXT_KEY_WTP_MESSAGE_PEDIA_HELP_MORE</Tag>
+		<English>Shift + mouse wheel: choose among the %d1 hits</English>
+		<German>Shift + Mausrad: unter den %d1 Treffern auswählen</German>
+		<Russian>Shift + колесо мыши: выбрать среди найденного (%d1)</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_WTP_DIPLO_ENEMY_UNKNOWN</Tag>
+		<English>No settlements of the %s1 are known to you yet.</English>
+		<German>Du kennst noch keine Siedlungen von %s1.</German>
+		<Russian>Вам пока не известны поселения: %s1.</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_WTP_MESSAGE_PANEL_HEADER</Tag>
+		<English>[COLOR_FONT_CREAM]Messages: %d1_Num[COLOR_REVERT]</English>
+		<German>[COLOR_FONT_CREAM]Meldungen: %d1_Num[COLOR_REVERT]</German>
+		<Russian>[COLOR_FONT_CREAM]Сообщения: %d1_Num[COLOR_REVERT]</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_WTP_MESSAGE_PANEL_AUTO</Tag>
+		<English>Auto expand</English>
+		<German>Auto-Ausklappen</German>
+		<Russian>Авторазворачивание</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_WTP_MESSAGE_PANEL_QUESTS</Tag>
+		<English>Quests</English>
+		<German>Aufträge</German>
+		<Russian>Задания</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_WTP_MESSAGE_PANEL_QUESTS_HEADER</Tag>
+		<English>[COLOR_FONT_CREAM]Quests: %d1_Num[COLOR_REVERT]</English>
+		<German>[COLOR_FONT_CREAM]Aufträge: %d1_Num[COLOR_REVERT]</German>
+		<Russian>[COLOR_FONT_CREAM]Задания: %d1_Num[COLOR_REVERT]</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_WTP_MESSAGE_PANEL_QUESTS_EMPTY</Tag>
+		<English>[COLOR_FONT_CREAM]No quests are running.[COLOR_REVERT]</English>
+		<German>[COLOR_FONT_CREAM]Es laufen keine Aufträge.[COLOR_REVERT]</German>
+		<Russian>[COLOR_FONT_CREAM]Активных заданий нет.[COLOR_REVERT]</Russian>
+	</TEXT>
+	<TEXT>
 		<Tag>TXT_KEY_WTP_UNIT_GARRISON_TURNS</Tag>
 		<English>In the garrison for %d1_Turns of %d2_Needed turns (then the city can teach this profession)</English>
 		<German>In der Garnison seit %d1_Turns von %d2_Needed Runden (danach kann die Stadt diesen Beruf lehren)</German>
 		<Russian>В гарнизоне %d1_Turns из %d2_Needed ходов (затем город сможет обучать этой профессии)</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_WTP_QUEST_UNITS_PROGRESS</Tag>
+		<English>Units so far: %d1_Have of %d2_Needed</English>
+		<German>Bisher vorhanden: %d1_Have von %d2_Needed</German>
+		<Russian>Имеется: %d1_Have из %d2_Needed</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_WTP_QUEST_BUILT_PROGRESS</Tag>
+		<English>Built so far: %d1_Built of %d2_Needed</English>
+		<German>Bisher gebaut: %d1_Built von %d2_Needed</German>
+		<Russian>Построено: %d1_Built из %d2_Needed</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_WTP_MESSAGE_PANEL_QUEST_TURN</Tag>
+		<English>[COLOR_FONT_CREAM]Since turn %d1_Start[COLOR_REVERT]</English>
+		<German>[COLOR_FONT_CREAM]Seit Runde %d1_Start[COLOR_REVERT]</German>
+		<Russian>[COLOR_FONT_CREAM]С хода %d1_Start[COLOR_REVERT]</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_WTP_MESSAGE_PANEL_QUEST_TURNS</Tag>
+		<English>[COLOR_FONT_CREAM]Since turn %d1_Start, updated in turn %d2_Update[COLOR_REVERT]</English>
+		<German>[COLOR_FONT_CREAM]Seit Runde %d1_Start, aktualisiert in Runde %d2_Update[COLOR_REVERT]</German>
+		<Russian>[COLOR_FONT_CREAM]С хода %d1_Start, обновлено в ход %d2_Update[COLOR_REVERT]</Russian>
 	</TEXT>
 </Civ4GameText>
