@@ -1977,6 +1977,24 @@ Viel Spass![NEWLINE]
 		<Russian>Удерживайте [COLOR:140:255:40:255]&lt; SHIFT &gt;[COLOR_REVERT] при перемещении товаров между колонией, кораблём, Европой, Африкой или Порт-Роялем: открывается окно выбора количества. [COLOR:140:255:40:255]&lt; SHIFT &gt;[COLOR_REVERT] + двойной щелчок по товару заполняет им весь трюм выбранного корабля, пока хватает запаса или золота.</Russian>
 	</TEXT>
 	<TEXT>
+		<Tag>TXT_KEY_HINT_INTERFACE_79</Tag>
+		<English>Import/export window, tooltip of a good: the line "All colonies, net per turn" is the surplus of all your colonies together: production minus their own use (consumption and planned use already deducted). Green: more is made than used, red: more is used than made. The lines of its child window show the share of each colony.</English>
+		<German>Import/Export-Fenster, Tooltip einer Ware: Die Zeile "Alle Kolonien, netto pro Runde" ist der Überschuss aller Ihrer Kolonien zusammen: Produktion abzüglich des Eigenverbrauchs (Verbrauch und geplanter Verbrauch sind bereits abgezogen). Grün: Es wird mehr hergestellt als verbraucht, rot: Es wird mehr verbraucht als hergestellt. Die Zeilen im Kindfenster zeigen den Anteil jeder Kolonie.</German>
+		<Russian>Окно импорта/экспорта, подсказка товара: строка «Все колонии, чистый итог за ход» — это избыток всех ваших колоний вместе: производство за вычетом собственного расхода (потребление и плановый расход уже учтены). Зелёный: производится больше, чем расходуется, красный: расходуется больше, чем производится. Строки дочернего окна показывают долю каждой колонии.</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_HINT_INTERFACE_80</Tag>
+		<English>Import/export window, frames around the goods: light orange = import set, yellow = export set, both = half and half. An outer frame behind a dark ring marks a raw material that limits production: red = missing, orange = scarce, light orange = import already set. The tooltip names the reason.</English>
+		<German>Import/Export-Fenster, Rahmen um die Waren: hellorange = Import gesetzt, gelb = Export gesetzt, beides = halb und halb. Ein äußerer Rahmen hinter einem dunklen Ring kennzeichnet einen Rohstoff, der die Produktion begrenzt: rot = fehlt, orange = knapp, hellorange = Import bereits gesetzt. Der Tooltip nennt den Grund.</German>
+		<Russian>Окно импорта/экспорта, рамки вокруг товаров: светло-оранжевая — импорт задан, жёлтая — экспорт задан, обе — пополам. Внешняя рамка за тёмным кольцом отмечает сырьё, ограничивающее производство: красная — нет, оранжевая — мало, светло-оранжевая — импорт уже задан. Причина указана в подсказке.</Russian>
+	</TEXT>
+	<TEXT>
+		<Tag>TXT_KEY_HINT_INTERFACE_81</Tag>
+		<English>Import/export window: a left click on a colony in the tooltip of a good jumps to it and opens its window on that good; you can jump on from there. [COLOR:140:255:40:255]&lt; ESC &gt;[COLOR_REVERT] goes back one step, held [COLOR:140:255:40:255]&lt; ESC &gt;[COLOR_REVERT] closes all stacked windows, held [COLOR:140:255:40:255]&lt; X &gt;[COLOR_REVERT] closes all and jumps back to where the first jump started.</English>
+		<German>Import/Export-Fenster: Ein Linksklick auf eine Kolonie im Tooltip einer Ware springt zu ihr und öffnet ihr Fenster bei dieser Ware; von dort kann man weiterspringen. [COLOR:140:255:40:255]&lt; ESC &gt;[COLOR_REVERT] geht einen Schritt zurück, [COLOR:140:255:40:255]&lt; ESC &gt;[COLOR_REVERT] gehalten schließt alle gestapelten Fenster, [COLOR:140:255:40:255]&lt; X &gt;[COLOR_REVERT] gehalten schließt alle und springt zurück zum Ausgangspunkt.</German>
+		<Russian>Окно импорта/экспорта: щелчок левой кнопкой по колонии в подсказке товара переносит к ней и открывает её окно на этом товаре; оттуда можно прыгать дальше. [COLOR:140:255:40:255]&lt; ESC &gt;[COLOR_REVERT] — шаг назад, удержание [COLOR:140:255:40:255]&lt; ESC &gt;[COLOR_REVERT] закрывает все окна стопки, удержание [COLOR:140:255:40:255]&lt; X &gt;[COLOR_REVERT] закрывает все и возвращает к месту первого прыжка.</Russian>
+	</TEXT>
+	<TEXT>
 		<Tag>TXT_KEY_HINT_INTERFACE_82</Tag>
 		<English>Patrol: a military unit or warship set to Patrol guards the area within 10 plots of where it is. It hunts runaway slaves, criminals, hostile natives, wild animals, pirates and enemies at war outside their borders, attacks only with less than 5%% risk of being destroyed and below 95%% strength heals first in the nearest colony.</English>
 		<German>Patrouille: Eine Militäreinheit oder ein Kriegsschiff auf Patrouille bewacht das Gebiet im Umkreis von 10 Feldern. Sie jagt entlaufene Sklaven, Kriminelle, feindliche Eingeborene, wilde Tiere, Piraten und Kriegsgegner außerhalb ihrer Grenzen, greift nur bei unter 5%% Vernichtungsrisiko an und heilt unter 95%% Stärke zuerst in der nächsten Kolonie.</German>
