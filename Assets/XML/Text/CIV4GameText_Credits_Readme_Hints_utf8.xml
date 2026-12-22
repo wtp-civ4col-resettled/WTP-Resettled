@@ -2043,6 +2043,12 @@ Viel Spass![NEWLINE]
 		<Russian>Контроль торговли: форт с укреплённым защитником или колония минимум с частоколом в радиусе 2 клеток от туземной деревни закрывает там торговлю и торговые посты для других европейцев, если только туземцы не в ярости на владельца или не воюют с ним.</Russian>
 	</TEXT>
 	<TEXT>
+		<Tag>TXT_KEY_HINT_INTERFACE_97</Tag>
+		<English>Expert queue: right click a citizen or an empty slot in the colony screen to queue an expert; a graduating student takes the first entry his school can train. In the request popup choose "This city" to bind an entry to one school; graduates travel to their colony by themselves.</English>
+		<German>Experten-Warteschlange: Rechtsklick auf einen Bürger oder einen leeren Platz im Kolonie-Bildschirm plant einen Experten ein; ein Absolvent nimmt den ersten Eintrag, den seine Schule ausbilden kann. Im Anfrage-Fenster bindet "Diese Stadt" einen Eintrag an eine Schule; Absolventen reisen von selbst zu ihrer Kolonie.</German>
+		<Russian>Очередь экспертов: правый щелчок по жителю или пустому месту на экране колонии ставит эксперта в очередь; выпускник берёт первую запись, которую может обучить его школа. В окне запроса «Этот город» привязывает запись к одной школе; выпускники сами едут в свою колонию.</Russian>
+	</TEXT>
+	<TEXT>
 		<Tag>TXT_KEY_HINT_INTERFACE_98</Tag>
 		<English>Automatic market imports: a button in the import/export window of a colony switches them on. The colony then imports every good its domestic market asks for, the levels follow the demand (updated every 5 turns); goods set to export are left alone.</English>
 		<German>Automatische Markt-Importe: Eine Schaltfläche im Import/Export-Fenster einer Kolonie schaltet sie ein. Die Kolonie importiert dann jede Ware, die ihr Inlandsmarkt verlangt, die Stufen folgen dem Bedarf (Aktualisierung alle 5 Runden); auf Export gestellte Waren bleiben unberührt.</German>
