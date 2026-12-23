@@ -26,7 +26,7 @@
 			<iAIWorkRateModifier>0</iAIWorkRateModifier>
 			<iAINativeCombatModifier>50</iAINativeCombatModifier>
 			<iAIKingCombatModifier>50</iAIKingCombatModifier>
-			<iAIRebelModifier>50</iAIRebelModifier>
+			<iAIRebelModifier>30</iAIRebelModifier>
 			<iAIGrowthPercent>130</iAIGrowthPercent>
 			<iAITrainPercent>160</iAITrainPercent>
 			<iAIConstructPercent>160</iAIConstructPercent>
@@ -59,6 +59,7 @@
 				<Wave>40</Wave>
 			</Waves>
 			<iWaveTurns>5</iWaveTurns>
+			<iMilitaryUpkeepPercent>50</iMilitaryUpkeepPercent>
 			<Goodies>
 				<GoodyType>GOODY_SCOUT</GoodyType>
 				<GoodyType>GOODY_SCOUT</GoodyType>
@@ -198,7 +199,7 @@
 			<iAIWorkRateModifier>0</iAIWorkRateModifier>
 			<iAINativeCombatModifier>50</iAINativeCombatModifier>
 			<iAIKingCombatModifier>50</iAIKingCombatModifier>
-			<iAIRebelModifier>50</iAIRebelModifier>
+			<iAIRebelModifier>30</iAIRebelModifier>
 			<iAIGrowthPercent>105</iAIGrowthPercent>
 			<iAITrainPercent>110</iAITrainPercent>
 			<iAIConstructPercent>110</iAIConstructPercent>
@@ -231,6 +232,7 @@
 				<Wave>40</Wave>
 			</Waves>
 			<iWaveTurns>5</iWaveTurns>
+			<iMilitaryUpkeepPercent>50</iMilitaryUpkeepPercent>
 			<Goodies>
 				<GoodyType>GOODY_SCOUT</GoodyType>
 				<GoodyType>GOODY_SCOUT</GoodyType>
@@ -370,7 +372,7 @@
 			<iAIWorkRateModifier>50</iAIWorkRateModifier>
 			<iAINativeCombatModifier>50</iAINativeCombatModifier>
 			<iAIKingCombatModifier>50</iAIKingCombatModifier>
-			<iAIRebelModifier>50</iAIRebelModifier>
+			<iAIRebelModifier>30</iAIRebelModifier>
 			<iAIGrowthPercent>100</iAIGrowthPercent>
 			<iAITrainPercent>100</iAITrainPercent>
 			<iAIConstructPercent>100</iAIConstructPercent>
@@ -403,6 +405,7 @@
 				<Wave>30</Wave>
 			</Waves>
 			<iWaveTurns>5</iWaveTurns>
+			<iMilitaryUpkeepPercent>50</iMilitaryUpkeepPercent>
 			<Goodies>
 				<GoodyType>GOODY_SCOUT</GoodyType>
 				<GoodyType>GOODY_SCOUT</GoodyType>
@@ -542,7 +545,7 @@
 			<iAIWorkRateModifier>75</iAIWorkRateModifier>
 			<iAINativeCombatModifier>50</iAINativeCombatModifier>
 			<iAIKingCombatModifier>50</iAIKingCombatModifier>
-			<iAIRebelModifier>50</iAIRebelModifier>
+			<iAIRebelModifier>30</iAIRebelModifier>
 			<iAIGrowthPercent>95</iAIGrowthPercent>
 			<iAITrainPercent>90</iAITrainPercent>
 			<iAIConstructPercent>92</iAIConstructPercent>
@@ -575,6 +578,7 @@
 				<Wave>20</Wave>
 			</Waves>
 			<iWaveTurns>5</iWaveTurns>
+			<iMilitaryUpkeepPercent>63</iMilitaryUpkeepPercent>
 			<Goodies>
 				<GoodyType>GOODY_SCOUT</GoodyType>
 				<GoodyType>GOODY_SCOUT</GoodyType>
@@ -714,7 +718,7 @@
 			<iAIWorkRateModifier>100</iAIWorkRateModifier>
 			<iAINativeCombatModifier>50</iAINativeCombatModifier>
 			<iAIKingCombatModifier>50</iAIKingCombatModifier>
-			<iAIRebelModifier>50</iAIRebelModifier>
+			<iAIRebelModifier>30</iAIRebelModifier>
 			<iAIGrowthPercent>88</iAIGrowthPercent>
 			<iAITrainPercent>75</iAITrainPercent>
 			<iAIConstructPercent>80</iAIConstructPercent>
@@ -747,6 +751,7 @@
 				<Wave>20</Wave>
 			</Waves>
 			<iWaveTurns>5</iWaveTurns>
+			<iMilitaryUpkeepPercent>75</iMilitaryUpkeepPercent>
 			<Goodies>
 				<GoodyType>GOODY_SCOUT</GoodyType>
 				<GoodyType>GOODY_SCOUT</GoodyType>
@@ -886,7 +891,7 @@
 			<iAIWorkRateModifier>125</iAIWorkRateModifier>
 			<iAINativeCombatModifier>50</iAINativeCombatModifier>
 			<iAIKingCombatModifier>50</iAIKingCombatModifier>
-			<iAIRebelModifier>50</iAIRebelModifier>
+			<iAIRebelModifier>30</iAIRebelModifier>
 			<iAIGrowthPercent>80</iAIGrowthPercent>
 			<iAITrainPercent>60</iAITrainPercent>
 			<iAIConstructPercent>68</iAIConstructPercent>
@@ -919,6 +924,7 @@
 				<Wave>10</Wave>
 			</Waves>
 			<iWaveTurns>5</iWaveTurns>
+			<iMilitaryUpkeepPercent>88</iMilitaryUpkeepPercent>
 			<Goodies>
 				<GoodyType>GOODY_SCOUT</GoodyType>
 				<GoodyType>GOODY_SCOUT</GoodyType>
@@ -1058,7 +1064,7 @@
 			<iAIWorkRateModifier>150</iAIWorkRateModifier>
 			<iAINativeCombatModifier>50</iAINativeCombatModifier>
 			<iAIKingCombatModifier>50</iAIKingCombatModifier>
-			<iAIRebelModifier>50</iAIRebelModifier>
+			<iAIRebelModifier>30</iAIRebelModifier>
 			<iAIGrowthPercent>75</iAIGrowthPercent>
 			<iAITrainPercent>50</iAITrainPercent>
 			<iAIConstructPercent>60</iAIConstructPercent>
@@ -1091,6 +1097,7 @@
 				<Wave>10</Wave>
 			</Waves>
 			<iWaveTurns>5</iWaveTurns>
+			<iMilitaryUpkeepPercent>100</iMilitaryUpkeepPercent>
 			<Goodies>
 				<GoodyType>GOODY_SCOUT</GoodyType>
 				<GoodyType>GOODY_SCOUT</GoodyType>

@@ -15,6 +15,47 @@
 #include "CvPopupReturn.h"
 
 class CvPopup;
+class CvCity;
+
+// WTP: graduating students whose specialty the player wants to choose at the end of the turn ("ask me again at the end of the turn" in the education popup)
+// WTP: the panel to buy the missing materials of a project that is finished next turn: asked for when the turn is about to end (once per city and turn)
+namespace WtpBuyMaterialsPanel
+{
+	// opens the panels; true if one was opened (the turn must not end yet)
+	bool relaunch();
+}
+
+namespace WtpDeferredEducation
+{
+	void add(int iCityId, int iUnitId);
+	// opens the education popups of the deferred students that still wait. true if a popup was opened (the turn must not end yet)
+	bool relaunch();
+}
+
+// WTP: Change profession with several selected units in a colony: the profession that is chosen goes to as many of the selected units as the colony has free
+// places for it, and the popup asks again only for the units that are left (once per group of them)
+namespace WtpProfessionBatch
+{
+	// a new group: the selected units besides the one that the popup is asked for
+	void begin(const std::vector<int>& aOtherUnits);
+	// true if the unit belongs to the group that is being asked for: its own Change profession command opens no popup of its own
+	bool isWaiting(int iUnitId);
+	// the profession was chosen for the unit of the popup: the other units of the group get it, as far as there are free places; for the rest the popup opens again
+	// bShift (the profession was chosen with the shift key) and only one unit was selected: the group are all colonists of the plot (profession Colonist) of the same unit type
+	void apply(int iCityId, int iPopupUnitId, ProfessionTypes eProfession, int iFlag, bool bShift = false);
+	// the group is over (popup closed, cancelled or not launched)
+	void end();
+}
+
+// WTP: the units of the education lists: alphabetical, a student first
+struct WtpEducationEntry
+{
+	CvWString szName;
+	UnitTypes eUnit;
+	bool bStudent;
+};
+void wtpSortEducationEntries(std::vector<WtpEducationEntry>& aEntries);
+
 class CvDLLButtonPopup
 {
 
@@ -31,6 +72,10 @@ public:
 	DllExport virtual void OnFocus(CvPopup* pPopup, CvPopupInfo &info);
 
 	DllExport bool launchButtonPopup(CvPopup* pPopup, CvPopupInfo &info);
+
+	// WTP: texts of the production choice, also for the window of CvProductionChooserScreen.py (CyCity)
+	static CvWString getProductionHeaderText(const CvCity& kCity, UnitTypes eTrainUnit, BuildingTypes eConstructBuilding, bool bFinish, CvString& szArt);
+	static CvWString getProductionCannotBuildText(const CvCity& kCity);
 
 private:
 
@@ -75,6 +120,8 @@ private:
 	bool launchYieldImportExportPopup(CvPopup* pPopup, CvPopupInfo &info);
 	// Teacher List - start - Nightinggale
 	bool launchTeacherListPopup(CvPopup* pPopup, CvPopupInfo &info);
+	bool launchExpertQueueJobPopup(CvPopup* pPopup, CvPopupInfo &info); // expert queue
+	bool launchExpertQueuePickPopup(CvPopup* pPopup, CvPopupInfo &info); // expert queue
 	// Teacher List - end - Nightinggale
 	// R&R, Robert Surcouf, Custom House Popup-Screen START
 	bool launchCustomHousePopup(CvPopup* pPopup, CvPopupInfo &info);

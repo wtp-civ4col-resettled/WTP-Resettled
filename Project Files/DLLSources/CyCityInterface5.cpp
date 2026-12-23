@@ -33,6 +33,13 @@ void CyCityPythonInterface5(python::class_<CyCity>& x)
 		.def("getPopulationUnitById", &CyCity::getPopulationUnitById, python::return_value_policy<python::manage_new_object>(), "CyUnit* getPopulationUnitById(int)")
 		.def("getPopulationUnitIndex", &CyCity::getPopulationUnitIndex, "int (CyUnit* pUnit)")
 		.def("canTeach", &CyCity::canTeach, "bool (int /*UnitTypes*/ iUnit)")
+		// expert queue - start
+		.def("getSpecialistTuition", &CyCity::getSpecialistTuition, "int (int /*UnitTypes*/ iUnit)")
+		.def("getExpertQueueSkipReason", &CyCity::getExpertQueueSkipReason, "int (int /*UnitTypes*/ iUnit, int iTargetCityID) - 0 = this school can train it now")
+		.def("getExpertMinTeachLevel", &CyCity::getExpertMinTeachLevel, "int ()")
+		.def("getExpertMaxTravelTurns", &CyCity::getExpertMaxTravelTurns, "int () - -1 = unlimited")
+		.def("getExpertTravelTurns", &CyCity::getExpertTravelTurns, "int (int iCityID) - turns on foot from this school, -1 = beyond its limit or no limit (UI only)")
+		// expert queue - end
 		.def("getTeachUnitClass", &CyCity::getTeachUnitClass, "int /*UnitClass*/()")
 		.def("getRebelPercent", &CyCity::getRebelPercent, "int ()")
 		.def("getRebelSentiment", &CyCity::getRebelSentiment, "int ()")
@@ -127,6 +134,22 @@ void CyCityPythonInterface5(python::class_<CyCity>& x)
 		// R&R mod, vetiarvind, max yield import limit - end
 		// transport feeder - start - Nightinggale
 		.def("isImportFeeder", &CyCity::isImportFeeder, "bool isImportFeeder(int /*YieldTypes*/ eYield) const")
+		.def("isAutoExport", &CyCity::isAutoExport, "bool isAutoExport(int /*YieldTypes*/ eYield) const")
+		.def("getImportDomains", &CyCity::getImportDomains, "int getImportDomains(int /*YieldTypes*/ eYield) const")
+		.def("getExportDomains", &CyCity::getExportDomains, "int getExportDomains(int /*YieldTypes*/ eYield) const")
+		.def("isAutoMarketImport", &CyCity::isAutoMarketImport, "bool isAutoMarketImport() const")
+		.def("isStorageOverfillOk", &CyCity::isStorageOverfillOk, "bool isStorageOverfillOk() const") // WTP
+		.def("getStorageLossSellPercentage", &CyCity::getStorageLossSellPercentage, "int getStorageLossSellPercentage() const") // WTP
+		.def("getMarketStatsData", &CyCity::getMarketStatsData, "str (int iWindowTurns) - WTP: market and custom house per good (0: the whole game, else the last 20, 40, ... turns), lines yield<tab>numbers")
+		.def("getMarketAmountHistoryData", &CyCity::getMarketAmountHistoryData, "str () - WTP: the history of the amounts of goods, lines start turn<tab>numbers")
+		.def("getMarketGoodHistoryData", &CyCity::getMarketGoodHistoryData, "str () - WTP: the sales per good, first line Y<tab>good ids, then per turn: turn, gold of the sales, amount sold and value lost per good")
+		.def("getChainHistoryData", &CyCity::getChainHistoryData, "str () - WTP: history of the production chains, first line Y<tab>pairs (raw material * number of goods + product), then per turn: turn, consumed and made per pair")
+		.def("getGrowthHistoryData", &CyCity::getGrowthHistoryData, "str () - WTP: growth and production history, first line Y<tab>good ids, then per turn: turn, citizens, on plots, in buildings, without work, amount produced, consumed and stored per good")
+		.def("getMarketHistoryData", &CyCity::getMarketHistoryData, "str () - WTP: the history of the market and the custom house, lines start turn<tab>numbers")
+		.def("isMarketDemandYield", &CyCity::isMarketDemandYield, "bool isMarketDemandYield(int /*YieldTypes*/ eYield) const")
+		.def("getMarketImportMaintain", &CyCity::getMarketImportMaintain, "int getMarketImportMaintain(int /*YieldTypes*/ eYield) const - level of the automatic market import, -1 if the market does not ask for the good")
+		.def("getMarketImportLimit", &CyCity::getMarketImportLimit, "int getMarketImportLimit(int /*YieldTypes*/ eYield) const - import limit of the automatic market import, -1 if the market does not ask for the good")
+		.def("isYieldInTradeRouteCondensedList", &CyCity::isYieldInTradeRouteCondensedList, "bool isYieldInTradeRouteCondensedList(int /*YieldTypes*/ eYield) const")
 		.def("isAutoImportStopped", &CyCity::isAutoImportStopped, "bool isAutoImportStopped(int /*YieldTypes*/ eYield) const")
 		.def("getAutoMaintainThreshold", &CyCity::getAutoMaintainThreshold, "int getAutoMaintainThreshold(int /*YieldTypes*/ eYield) const")
 		// transport feeder - end - Nightinggale

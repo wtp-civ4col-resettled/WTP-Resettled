@@ -66,6 +66,7 @@ public:
 protected:
 	std::vector<AchieveTypes> m_achievesGained;
 	std::vector<int> m_achievesTurn;
+	std::vector<int> m_aiNativeWaypoints; // WTP: pairs: plot index of the native settlement, id of the city
 	int m_iNumCombatsWon;
 	int m_iNumSeaCombatsWon;
 public:
@@ -195,6 +196,7 @@ public:
 	//ray10
 	void NBMOD_IncreaseMaxTaxRate(); // Steuergrenze anheben
     void NBMOD_DecreaseMaxTaxRate(); // Steuergrenze senken
+	int NBMOD_ChangeMaxTaxRate(int iChange); // WTP: Steuergrenze um iChange aendern (geklemmt MIN..MAX), liefert die tatsaechliche Aenderung
 	//Ende ray10
 
 /** NBMOD TAX **/
@@ -258,6 +260,7 @@ public:
 	int getTotalPlayerPortRoyalSellProfitModifierInPercent() const; // WTP, Africa and Port Royal Profit Modifiers - START
 	int getTotalPlayerDomesticMarketProfitModifierInPercent() const; // WTP, ray, Domestic Market Profit Modifier -START
 	DllExport bool isHuman() const;
+	bool isHumanOrAutoplay() const; // WTP: a human player, also while the autoplay (AI autoplay) lets the AI play for him: for the statistics that the window of the markets shows
 	DllExport void updateHuman();
 	bool isNative() const;
 	bool isColonialNation() const;
@@ -674,6 +677,7 @@ public:
 	void clearMessages();
 	DllExport const CvMessageQueue& getGameMessages() const;
 	void expireMessages();
+	bool isMessageLogKept() const; // WTP: memory: only these players keep their messages (see addMessage)
 	DllExport void addPopup(CvPopupInfo* pInfo, bool bFront = false);
 	void clearPopups();
 	DllExport CvPopupInfo* popFrontPopup();
@@ -720,6 +724,7 @@ public:
 	void setEventOccured(EventTypes eEvent, const EventTriggeredData& kEventTriggered, bool bOthers = true);
 	void resetEventOccured(EventTypes eEvent, bool bAnnounce = true);
 	void refreshQuestMessages();
+	CvWString getQuestListData() const; // WTP: the running quests for the quest list of the message panel (see the .cpp)
 	void setTriggerFired(const EventTriggeredData& kTriggeredData, bool bOthers = true, bool bAnnounce = true);
 	void resetTriggerFired(EventTriggerTypes eEventTrigger);
 	void trigger(EventTriggerTypes eEventTrigger);
@@ -746,6 +751,13 @@ public:
 	bool canSpiesEnterBorders(PlayerTypes ePlayer) const;
 	int getNewCityProductionValue() const;
 
+	// WTP: AI bonus brake (game option GAMEOPTION_AI_BONUS_BRAKE): the part of the difficulty bonus of the AI (CIV4HandicapInfo.xml, iAI...Percent / iAIPerEraModifier) that the AI keeps, per
+	// group (WTP_AIBONUS_UNITS / _GROWTH / _PRODUCTION) and difficulty level. They return the XML value when the option is off. Defined in CvPlayerAI.cpp (next to wtpBrakeStep).
+	int wtpAiBonusPercent(int iXmlPercent, int iGroup) const;
+	int wtpAiBonusEra(int iXmlEraModifier, int iGroup) const;
+	int wtpAiImmigrantPercent() const; // chance in percent that this AI gets its free immigrant (CvGame::doTurn), reduced by the AI bonus brake
+	int wtpAiStorageSellPercent(int iXmlPercent) const; // the price of the overflow of the warehouses that an AI city gets (iAIMinimumStorageLossSellPercentage), reduced by the AI bonus brake
+	int wtpAiRebelModifier(int iXmlModifier) const; // the rebel sentiment bonus of the AI cities (iAIRebelModifier), reduced by the AI bonus brake
 	int getGrowthThreshold(int iPopulation) const;
 
 	void verifyUnitStacksValid();
@@ -817,8 +829,9 @@ public:
 	void setYieldScoreTotal(YieldTypes eYield, int iValue);
 	void changeYieldCountScoreTotal(YieldTypes eYield, int iChange);
 	const int getFullYieldScore();
-	const int getTaxRaiseChance();
+	const int getTaxRaiseChance(CvPlayer& kColony); // WTP: per colony (a shared king can have several)
 	const int getTaxThresold();
+	void migrateLegacySharedKingTaxState(); // WTP: one-time savegame migration for per-colony taxes (called from postLoadGameFixes)
 
 	// setting iAmountSold to something negative means something was bought
 	void changeYieldTradedCounters(TradeLocationTypes eScreen, YieldTypes eYield, int iAmountSold, int iUnitPrice = MIN_INT);
@@ -842,6 +855,73 @@ public:
 	int getHighestStoredYieldCityId(YieldTypes eYield) const;
 
 	void doAction(PlayerActionTypes eAction, int iData1, int iData2, int iData3);
+
+	// expert queue - start
+	// Central, ordered list of experts the player wants trained. Synced game state (saved).
+	// Changed only through PLAYER_ACTION_EXPERT_* network actions and graduations in synced code.
+	struct ExpertQueueEntry
+	{
+		int iID;                       // stable ID, never reused; UI commands address entries by ID
+		UnitTypes eUnit;               // expert to train
+		int iCityID;                   // target city, -1 = none (the expert stays in its school city)
+		ProfessionTypes eProfession;   // job in the target city, NO_PROFESSION = just go there (soldiers, pioneers, ...)
+		int iCityPlot;                 // city plot index for field jobs, -1 = any plot
+		int iRank;                     // 0 = no rank. The rank counts in the ranking of the school iRankCity: 1, 2, 3, ... without gaps, one entry each
+		int iRankCity;                 // ID of the school city the rank counts for (-1 = no rank)
+		int iSchoolCity;               // -1 = any school of the player may train it; otherwise only the school of this city (set in the request popup in the mode "this city")
+	};
+	// flag in iData3 of PLAYER_ACTION_EXPERT_QUEUE_ADD / _ADD_FREE: the entry is only for the school of its target city (iSchoolCity)
+	// EXPERT_QUEUE_EUROPE_FLAG: the entry is bought in Europe (iSchoolCity = EXPERT_QUEUE_EUROPE: no school trains it)
+	// EXPERT_QUEUE_FRONT_FLAG: the entry goes to the front (school: rank 1, the ranked ones behind it move down; Europe: bought first)
+	enum { EXPERT_QUEUE_SCHOOL_ONLY_FLAG = 0x1000000, EXPERT_QUEUE_EUROPE_FLAG = 0x2000000, EXPERT_QUEUE_FRONT_FLAG = 0x4000000, EXPERT_QUEUE_EUROPE = -2 };
+	// which entries countExpertQueueEntries counts
+	enum ExpertQueueSource { EXPERT_QUEUE_SOURCE_ALL, EXPERT_QUEUE_SOURCE_SCHOOL, EXPERT_QUEUE_SOURCE_EUROPE };
+	int getExpertQueueSize() const;
+	const ExpertQueueEntry& getExpertQueueEntry(int iIndex) const;
+	int getExpertQueueIndex(int iID) const;
+	int countExpertQueueEntries(int iCityID, ProfessionTypes eProfession, int iCityPlot, ExpertQueueSource eSource = EXPERT_QUEUE_SOURCE_ALL) const;
+	bool isExpertQueueEuropeEntry(int iIndex) const; // bought in Europe, not trained in a school
+	// buying the Europe entries at turn start (switch and gold reserve in the main interface)
+	bool isExpertAutoBuy() const;
+	int getExpertBuyReserve() const;
+	void setExpertAutoBuy(bool bAutoBuy, int iReserve);
+	// experts of the queue (graduates and Europe purchases) on their way to their job: they take no other job
+	bool isExpertQueueUnit(int iUnitID) const;
+	void addExpertQueueUnit(int iUnitID, int iWaitingSince);
+	void removeExpertQueueUnit(int iUnitID);
+	int getExpertFetchShip() const; // the automated transport sent to Europe for the experts waiting there (-1 = none)
+	void setExpertFetchShip(int iUnitID);
+	// kUnit takes the queued job (city, profession, city plot or -1): it goes there with the job automation and is seated on arrival
+	void startExpertQueueJob(CvUnit& kUnit, CvCity& kCity, ProfessionTypes eProfession, int iCityPlot);
+	// the experts of the queue waiting at the dock in Europe board kShip (in Europe); returns how many did
+	int loadExpertQueueUnits(CvUnit& kShip);
+	void doExpertQueueEuropeTurn(); // turn start: buy, board ships in Europe, send an automated transport
+	int getExpertQueueRevision() const;
+	bool isExpertQueueTeachable(UnitTypes eUnit) const;
+	UnitTypes getExpertUnitForProfession(ProfessionTypes eProfession) const;
+	bool isExpertQueueJobExpert(UnitTypes eUnit) const;      // expert for a colony job (citizen profession)
+	bool isExpertQueueMilitaryExpert(UnitTypes eUnit) const; // expert for a soldier/dragoon/artillery profession
+	bool isExpertQueueFreeUnitForBuilding(UnitTypes eUnit, BuildingTypes eBuilding) const;
+	bool isExpertQueueUnitTrainable(UnitTypes eUnit) const;  // UI only (request popup, all-schools mode): the school of at least one city of the player can teach the expert
+	// UI only: the student expected to fill each queue entry (per entry: school city ID or -1, turns to graduation)
+	// bIgnoreTravel: without the travel limits of the schools (for the message "student will graduate soon", no travel search)
+	void getExpertQueueStudentPlan(std::vector<std::pair<int, int> >& aPlan, int& iNumStudents, bool bIgnoreTravel = false) const;
+	// iRank: wanted rank (0 = none) in the ranking of the school (see getExpertQueueRankSchool). A rank above the highest rank in use + 1 becomes that; the entry that holds the rank takes over the (old) rank of the new entry, i.e. loses it.
+	// iSchoolCity: -1 = any school, otherwise only the school of that city may train the expert (it must be able to teach him)
+	void addExpertQueueEntry(UnitTypes eUnit, int iCityID, ProfessionTypes eProfession, int iCityPlot, int iRank = 0, int iSchoolCity = -1, bool bFront = false);
+	void removeExpertQueueEntry(int iID);
+	void moveExpertQueueEntry(int iID, int iDelta);
+	void setExpertQueueEntryRank(int iID, int iRank);       // 0 = remove the rank; a rank another entry holds in the same ranking: that entry takes over the old rank of this one
+	int getExpertQueueMaxRank(int iSchoolID, int iExceptID) const; // highest rank in the ranking of a school, without entry iExceptID (0 = none)
+	// The school whose ranking an entry for target city iTargetCityID belongs to: iSchoolOnly if the entry is bound to one school, else the target city if its school can teach the expert, otherwise the first city that can (-1 = none)
+	int getExpertQueueRankSchool(int iTargetCityID, UnitTypes eUnit, int iSchoolOnly = -1) const;
+	// true if the school of city iSchoolID may train the entry (no school bound, or this one)
+	bool isExpertQueueEntryForSchool(int iIndex, int iSchoolID) const;
+	// Indices of the entries in the order a student of this school takes them: the ones ranked for the school by rank, then all others in the order of the queue
+	void getExpertQueueOrderForSchool(int iSchoolID, std::vector<int>& aiIndices) const;
+	void purgeExpertQueue();
+	// expert queue - end
+
 	int getTradeYieldAmount(YieldTypes eYield, CvUnit* pTransport) const;
 	int getTradeYieldCargoAmount(YieldTypes eYield, CvUnit* pTransport) const;
 	int getDiploYieldAmount(YieldTypes eYield) const;
@@ -862,6 +942,16 @@ public:
 	int missionaryThreshold(PlayerTypes ePlayer) const;
 	// WTP, Schmiddie, Trade Post Mestizo - START
 	void applyTradePostMestizoPoints(CvCity* pCity);
+	// WTP: waypoint of a settlement (key: the plot index of the settlement): the units that this player's mission / trading post creates in a native settlement and the
+	// colonists born in one of his own colonies head for the waypoint, which is one of his cities (the value is the id of the city) or a waypoint of his own
+	// on the map (the value is WAYPOINT_PLOT_BASE + the plot index; the waypoints are kept by Python)
+	static const int WAYPOINT_PLOT_BASE = 1000000;
+	int getNativeWaypoint(int iPlotIndex) const; // id of the city or WAYPOINT_PLOT_BASE + plot index, -1 if none
+	void setNativeWaypoint(int iPlotIndex, int iTarget); // -1 removes the waypoint
+	// sends the unit to the waypoint; returns the sentence about it for the message of the settlement (empty if there is no waypoint)
+	CvWString sendUnitToNativeWaypoint(CvUnit* pUnit, const CvCity* pSourceCity);
+	CvPlot* getNativeWaypointPlot(int iSourcePlotIndex) const; // the plot of the target of the waypoint of the settlement, NULL if none
+	CvWString getNativeWaypointTargetName(int iSourcePlotIndex) const; // its name (the colony, the waypoint on the map or the coordinates), empty if none
 	int getTradePostMestizoPoints(PlayerTypes ePlayer) const;
 	void changeTradePostMestizoPoints(PlayerTypes ePlayer, int iChange);
 	int getTradePostMestizoThresholdMultiplier(PlayerTypes ePlayer) const;
@@ -1117,6 +1207,52 @@ protected:
 	bool m_bExtendedGame;
 	bool m_bFoundedFirstCity;
 	bool m_bStrike;
+	bool m_bTaxMigrationDone; // WTP: kings only: the per-colony tax savegame migration has already run
+	// expert queue - start
+	std::vector<ExpertQueueEntry> m_aExpertQueue;
+	int m_iExpertQueueNextID;
+	std::vector<int> m_aiTsLoss; // WTP: see noteTransportLost
+	std::vector<int> m_aiTsLossSnapCur;
+	std::vector<int> m_aiTsLossSnapPrev;
+	int m_iTsLossRecentBlock;
+	std::vector<int> m_aiGoldHistory; // WTP: see rollGoldHistory
+	int m_iGoldHistBlock;
+	std::vector<int> m_aiGsIds; // WTP: growth history (see wtpGrowthRecord)
+	std::vector<int> m_aiGsRows;
+	int m_iGsLastTurn;
+	std::vector<int> m_aiGcIds; // WTP: history of the production chains
+	std::vector<int> m_aiGcRows;
+	int m_iGcLastTurn;
+	std::vector<int> m_aiGoldTurns; // WTP: the treasury turn by turn, see rollGoldHistory
+	int m_iGoldTurnLast;
+	// WTP: the ledger (see noteLedger)
+	int m_iLedgerKinds; // the number of kinds of the counters (WTP_LEDGER_NUM; a save of an older version may have fewer: converted on load)
+	int m_iLedgerStart; // the first turn that was counted (-1: none yet)
+	std::vector<int> m_aiLedgerTotals; // 2 per kind: income, expenses (the whole game)
+	std::vector<int> m_aiLedgerTurns; // 2 * m_iLedgerKinds per turn, oldest first, the last row is the turn m_iLedgerTurnLast
+	int m_iLedgerTurnLast;
+	std::vector<int> m_aiLedgerEntries; // LEDGER_ENTRY per entry: kind, dim, key, income, expenses (the whole game), then income and expenses per block (0: the block that runs now)
+	int m_iLedgerBlock; // the block (turn / WTP_STATS_RECENT_BLOCK) of the block 0 of the entries (-1: none yet)
+	std::map<int, std::vector<int> > m_mapLedgerCityTurns; // city ID -> income and expenses per turn (the same rows as m_aiLedgerTurns)
+	mutable std::map<std::pair<int, int>, int> m_mapLedgerIndex; // (kind * WTP_LEDGER_DIMS + dim, key) -> the place of the entry (not saved, see getLedgerEntry)
+	int getLedgerEntry(int iKind, int iDim, int iKey);
+	void addLedger(int iKind, int iIncome, int iExpenses, int iCity, int iYield, int iPartner);
+	void ensureLedgerTurn();
+	void ensureLedgerBlock();
+	void convertLedgerKinds();
+	std::vector<int> m_aiUpkeepNow; // WTP: counters of the military upkeep paid (UPH_...), see noteMilitaryUpkeep
+	std::vector<int> m_aiUpkeepBase;
+	std::vector<int> m_aiUpkeepHistory;
+	int m_iUpkeepHistBlock;
+	bool m_bExpertAutoBuy;
+	int m_iExpertBuyReserve;
+	std::vector<std::pair<int, int> > m_aExpertQueueUnits; // (unit ID, turn it was bought in Europe; -1 = graduate)
+	int m_iExpertFetchShip;
+	int m_iExpertQueueRevision; // UI refresh counter only. Not saved, never read by game logic.
+	void changeExpertQueueRevision();
+	void applyExpertQueueRank(int iIndex, int iRank, int iSchoolID); // gives the entry the rank (capped, swapped with the entry that has it)
+	void normalizeExpertQueueRanks(); // ranks of schools that are gone vanish; in each school the ranks are numbered 1, 2, 3, ... again
+	// expert queue - end
 	bool m_bHuman;
 	// R&R, ray, Bargaining - START
 	EnumMap<PlayerTypes, bool> m_em_bWillingToBargain;
@@ -1235,6 +1371,7 @@ protected:
 
 	// === NEW: Persistent quest log texts ===
 	std::map<int, CvWString> m_mapQuestMessages;
+	std::map<int, int> m_mapQuestUpdateTurn; // WTP: quest id -> turn in which its text changed the last time (not saved: after a load a quest shows the turn of its start until its text changes)
 	CvEventMap m_mapEventsOccured;
 	CvEventMap m_mapEventCountdown;
 	UnitCombatPromotionArray m_aFreeUnitCombatPromotions;
@@ -1265,8 +1402,54 @@ protected:
 	int getMilitaryUpkeepFreeUnits() const;
 	void getMilitaryUpkeepUnits(std::vector<std::pair<int, int> >& aPaid) const;
 public:
+	bool isPayingMilitaryUpkeep() const; // WTP
 	int getMilitaryUpkeep() const;
+	int getMilitaryUpkeepUnitCount() const; // WTP: the units that the upkeep counts
 	// WTP: domestic market income of the last turn; gold stolen and earned through culture in this turn (one message)
+	// WTP: transports of the player killed or captured by an enemy (CvUnit::noteTransportLost; ships, then land transports: count, amount of the cargo, its value
+	// at the price of Europe), with the view of the last turns (see wtpStatsRecentStep)
+	enum { TSL_SEA_COUNT, TSL_SEA_AMOUNT, TSL_SEA_VALUE, TSL_LAND_COUNT, TSL_LAND_AMOUNT, TSL_LAND_VALUE, NUM_TSL };
+	void noteTransportLost(bool bSea, int iAmount, int iValue);
+	int getTransportLoss(int iIndex, bool bRecent) const;
+	void rollTransportLossStats();
+	// WTP: the treasury at the end of every block of WTP_STATS_HISTORY_BLOCK turns (the curve of the window of the markets and custom houses), the last
+	// WTP_STATS_HISTORY_BLOCKS blocks, oldest first; 0 = no value (the block was not seen). m_iGoldHistBlock: the block that runs now (-1: none yet)
+	const std::vector<int>& getGoldHistory() const { return m_aiGoldHistory; }
+	int getGoldHistoryBlock() const { return m_iGoldHistBlock; }
+	// The treasury turn by turn for the last WTP_STATS_GOLD_TURNS turns (oldest first, the last entry is the turn m_iGoldTurnLast; 0 = no value): the curve of the
+	// treasury in the window of the markets (the blocks of 5 turns would hide the peaks and lows)
+	const std::vector<int>& getGoldTurns() const { return m_aiGoldTurns; }
+	int getGoldTurnLast() const { return m_iGoldTurnLast; }
+	void rollGoldHistory();
+	// WTP: the ledger of the treasury (window "Balance"): every change of the gold (changeGold) with its kind (WTP_LEDGER_..., the scope that is set, see WtpLedgerScope),
+	// income and expenses apart. Only human players (also during the autoplay). Kept: the sums of the whole game per kind; one row per turn (income and expenses of every
+	// kind) for the last WTP_STATS_HISTORY_BLOCKS turns; per colony one pair (income, expenses) per turn for the same turns; and the split of every kind by colony, good and
+	// partner (the sums of the whole game and of the last LEDGER_BLOCKS blocks of WTP_STATS_RECENT_BLOCK turns, so the periods of the view of 20 to 100 turns are in it)
+	enum { LEDGER_BLOCKS = 11, LEDGER_ENTRY = 5 + 2 * LEDGER_BLOCKS };
+	bool isLedgerPlayer() const;
+	void noteLedger(int iChange); // from changeGold, with the scope that is set
+	// gold that is counted without a change of the treasury: the taxes of a sale (the sale counts with the taxes as income, the taxes as an expense of WTP_LEDGER_TAX), iNet:
+	// the gold that the player received, iTaxPercent: the tax rate of the sale
+	void noteLedgerTax(int iKind, int iNet, int iTaxPercent, int iCity, int iYield, int iPartner);
+	void rollLedger(); // the row of the turn (the start of the turn of the player)
+	std::wstring getLedgerText() const; // "S\tfirst turn", "K\tkind\tincome\texpenses" (the whole game)
+	std::wstring getLedgerTurnText(int iCity) const; // one line per turn: "turn\tincome\texpenses" of each kind (iCity -1), or of the colony
+	std::wstring getLedgerSplitText(int iDim, int iFromTurn, int iToTurn) const; // "kind\tkey\tincome\texpenses" (iFromTurn < 0: the whole game, else the blocks in the turns)
+	// WTP: growth and production history of the whole player (window "Growth and production", see wtpGrowthRecord): per turn GSP_... and per good the amount
+	// produced, consumed and stored (summed over the colonies, so that colonies that were lost or founded are in it too). Only human players (also during the autoplay).
+	// GSP_UNITS: the units outside the colonies without the goods in the cargo slots (they count as units too, see recordGrowthStats).
+	enum { GSP_COLONIES, GSP_POP, GSP_FIELD, GSP_BUILDING, GSP_IDLE, GSP_UNITS, GSP_SIZE };
+	void recordGrowthStats();
+	std::wstring getGrowthHistoryText() const;
+	std::wstring getChainHistoryText() const; // the production chains of all colonies added up (see CvCity::getChainNow)
+	// WTP: the military upkeep that was paid, per block of WTP_STATS_HISTORY_BLOCK turns (the window of the markets): gold paid, units counted (summed over the turns),
+	// turns counted. Only human players (also during the autoplay).
+	enum { UPH_GOLD, UPH_UNITS, UPH_TURNS, UPH_SIZE };
+	void noteMilitaryUpkeep(int iPaid, int iUnits);
+	void rollUpkeepHistory();
+	const std::vector<int>& getUpkeepHistory() const { return m_aiUpkeepHistory; }
+	int getUpkeepHistoryBlock() const { return m_iUpkeepHistBlock; }
+	int getUpkeepHistoryCurrent(int iValue) const;
 	int getDomesticMarketIncome() const { return m_iDomesticMarketIncome; }
 	void changeDomesticMarketIncome(int iChange) { m_iDomesticMarketIncome += iChange; }
 	void changeTurnCrimeGold(int iChange) { m_iTurnCrimeGold += iChange; }
@@ -1292,7 +1475,8 @@ protected:
 	// WTP: price check after a trade: only the traded yield, only every 3rd trade
 	void doTradePriceCheck(TradeLocationTypes eLocation, YieldTypes eYield);
 	void doYieldPriceUpdate(TradeLocationTypes eLocation, YieldTypes eYield);
-	void wipeRoyalYieldScore(); //WTP, jburet, Tax Reform
+	void wipeRoyalYieldScore(); //WTP, jburet, Tax Reform (legacy: only the savegame migration uses it)
+	void wipeColonialYieldScore(); // WTP: per-colony taxes: resets this colony's own trade counters
 
 	const int getFullYieldScore(bool fullCalculation);//WTP, jburet, Tax Reform
 	const int getTaxThresold(bool fullCalculation);//WTP, jburet, Tax Reform
@@ -1400,5 +1584,13 @@ inline bool CvPlayer::is(CivCategoryTypes eCivCategory) const
 {
 	return getCivCategoryTypes() == eCivCategory;
 }
+
+// WTP: diplomacy screen: option "show the land on the map" (see CvPlayer.cpp, CyGame)
+bool wtpDiplomacyPlaceAvailable(int iPlayer);
+void wtpDiplomacyShowPlace(int iPlayer);
+void wtpDiplomacyMinimapTick();
+// WTP: popups in the middle of the screen (CvDLLButtonPopup.cpp)
+void wtpSetPopupCenter(bool bNewValue);
+void wtpPopupCenterTick();
 
 #endif

@@ -260,7 +260,11 @@ class CvOptionsScreen:
 		tab.setLayoutFlag("GamePanel", "LAYOUT_SIZE_HEXPANDING")
 		tab.setLayoutFlag("GamePanel", "LAYOUT_SIZE_VEXPANDING")
 
-		tab.attachHBox("GamePanel", "GameHBox")
+		# WTP: one box in the scroll panel holds all options (the tooltip options and those below scroll with the others)
+		tab.attachVBox("GamePanel", "GameOuterVBox")
+		tab.setLayoutFlag("GameOuterVBox", "LAYOUT_SIZE_HEXPANDING")
+
+		tab.attachHBox("GameOuterVBox", "GameHBox")
 		tab.setLayoutFlag("GameHBox", "LAYOUT_SIZE_HEXPANDING")
 
 		tab.attachVBox("GameHBox", "GameVBox1")
@@ -274,10 +278,8 @@ class CvOptionsScreen:
 
 			bContinue = true
 
-			if iOptionLoop == PlayerOptionTypes.PLAYEROPTION_MODDER_1:
-				if GlobalDefines.USE_MODDERS_PLAYEROPTION_1 == 0:
-					bContinue = false
-			elif iOptionLoop == PlayerOptionTypes.PLAYEROPTION_MODDER_2:
+			# WTP: PLAYEROPTION_MODDER_1 is the option "New message panel" (always shown)
+			if iOptionLoop == PlayerOptionTypes.PLAYEROPTION_MODDER_2:
 				if GlobalDefines.USE_MODDERS_PLAYEROPTION_2 == 0:
 					bContinue = false
 			elif iOptionLoop == PlayerOptionTypes.PLAYEROPTION_MODDER_3:
@@ -299,10 +301,72 @@ class CvOptionsScreen:
 				tab.setToolTip(szWidgetName, szHelp)
 				i += 1
 
+		# WTP: col_dragger: the popups of the game in the middle of the screen instead of at the top right (no player option of the game: WtpPopupCenter.py).
+		# It stands below the last player option
+		import WtpPopupCenter
+		tab.attachCheckBox("GameVBox2", "CenterPopupsCheckBox", localText.getText("TXT_KEY_WTP_OPTIONS_CENTER_POPUPS", ()), self.callbackIFace, "handleCenterPopupsClicked", "CenterPopupsCheckBox", WtpPopupCenter.bOn)
+		tab.setToolTip("CenterPopupsCheckBox", localText.getText("TXT_KEY_WTP_OPTIONS_CENTER_POPUPS_HELP", ()))
 
-		tab.attachSpacer("GamePanelCenter")
+		tab.attachSpacer("GameOuterVBox")
 
-		tab.attachHBox("GamePanelCenter", "LangHBox")
+		# WTP: tooltip mode (hover tooltip at the cursor / own window at the original position / game tooltip), Ctrl + Shift + T
+		tab.attachHBox("GameOuterVBox", "TipHBox")
+		tab.attachLabel("TipHBox", "TipLabel", localText.getText("TXT_KEY_WTP_OPTIONS_TIP_MODE", ()))
+		tab.setToolTip("TipLabel", localText.getText("TXT_KEY_WTP_OPTIONS_TIP_MODE_HELP", ()))
+		tab.attachSpacer("TipHBox")
+		aszTipModes = (localText.getText("TXT_KEY_WTP_OPTIONS_TIP_MODE_0", ()), localText.getText("TXT_KEY_WTP_OPTIONS_TIP_MODE_1", ()), localText.getText("TXT_KEY_WTP_OPTIONS_TIP_MODE_2", ()))
+		iTipMode = 0
+		try:
+			import CvScreensInterface
+			iTipMode = CvScreensInterface.mainInterface.iTipMode
+		except:
+			pass
+		tab.attachDropDown("TipHBox", "TipModeDropdownBox", "TipModeDropdownBox", aszTipModes, self.callbackIFace, "handleTipModeDropdownInput", "TipModeDropdownBox", iTipMode)
+		tab.setLayoutFlag("TipModeDropdownBox", "LAYOUT_LEFT")
+		tab.setToolTip("TipModeDropdownBox", localText.getText("TXT_KEY_WTP_OPTIONS_TIP_MODE_HELP", ()))
+
+		tab.attachHBox("GameOuterVBox", "TipDelayHBox")
+		tab.attachLabel("TipDelayHBox", "TipDelayLabel", localText.getText("TXT_KEY_WTP_OPTIONS_TIP_DELAY", ()))
+		tab.setToolTip("TipDelayLabel", localText.getText("TXT_KEY_WTP_OPTIONS_TIP_DELAY_HELP", ()))
+		tab.attachSpacer("TipDelayHBox")
+		aszTipDelays = (localText.getText("TXT_KEY_WTP_OPTIONS_TIP_DELAY_0", ()), localText.getText("TXT_KEY_WTP_OPTIONS_TIP_DELAY_1", ()), localText.getText("TXT_KEY_WTP_OPTIONS_TIP_DELAY_2", ()), localText.getText("TXT_KEY_WTP_OPTIONS_TIP_DELAY_3", ()), localText.getText("TXT_KEY_WTP_OPTIONS_TIP_DELAY_4", ()), localText.getText("TXT_KEY_WTP_OPTIONS_TIP_DELAY_5", ()), localText.getText("TXT_KEY_WTP_OPTIONS_TIP_DELAY_6", ()))
+		iTipDelay = 0
+		try:
+			import CvScreensInterface
+			iTipDelay = CvScreensInterface.mainInterface.iTipDelayIndex
+		except:
+			pass
+		tab.attachDropDown("TipDelayHBox", "TipDelayDropdownBox", "TipDelayDropdownBox", aszTipDelays, self.callbackIFace, "handleTipDelayDropdownInput", "TipDelayDropdownBox", iTipDelay)
+		tab.setLayoutFlag("TipDelayDropdownBox", "LAYOUT_LEFT")
+		tab.setToolTip("TipDelayDropdownBox", localText.getText("TXT_KEY_WTP_OPTIONS_TIP_DELAY_HELP", ()))
+
+		bTipQuick = False
+		try:
+			bTipQuick = CvScreensInterface.mainInterface.bTipQuick
+		except:
+			pass
+		tab.attachCheckBox("GameOuterVBox", "TipQuickCheckBox", localText.getText("TXT_KEY_WTP_OPTIONS_TIP_QUICK", ()), self.callbackIFace, "handleTipQuickClicked", "TipQuickCheckBox", bTipQuick)
+		tab.setToolTip("TipQuickCheckBox", localText.getText("TXT_KEY_WTP_OPTIONS_TIP_QUICK_HELP", ()))
+
+		bTipAutoFreeze = False
+		try:
+			bTipAutoFreeze = CvScreensInterface.mainInterface.bTipAutoFreeze
+		except:
+			pass
+		tab.attachCheckBox("GameOuterVBox", "TipAutoFreezeCheckBox", localText.getText("TXT_KEY_WTP_OPTIONS_TIP_AUTOFREEZE", ()), self.callbackIFace, "handleTipAutoFreezeClicked", "TipAutoFreezeCheckBox", bTipAutoFreeze)
+		tab.setToolTip("TipAutoFreezeCheckBox", localText.getText("TXT_KEY_WTP_OPTIONS_TIP_AUTOFREEZE_HELP", ()))
+
+		bTipDebug = False
+		try:
+			bTipDebug = CvScreensInterface.mainInterface.bTipDebug
+		except:
+			pass
+		tab.attachCheckBox("GameOuterVBox", "TipDebugCheckBox", localText.getText("TXT_KEY_WTP_OPTIONS_TIP_DEBUG", ()), self.callbackIFace, "handleTipDebugClicked", "TipDebugCheckBox", bTipDebug)
+		tab.setToolTip("TipDebugCheckBox", localText.getText("TXT_KEY_WTP_OPTIONS_TIP_DEBUG_HELP", ()))
+
+		tab.attachSpacer("GameOuterVBox")
+
+		tab.attachHBox("GameOuterVBox", "LangHBox")
 
 		# Languages Dropdown
 		tab.attachLabel("LangHBox", "LangLabel", localText.getText("TXT_KEY_OPTIONS_SCREEN_LANGUAGE", ()))	# Label
@@ -326,6 +390,40 @@ class CvOptionsScreen:
 		iInitialSelection = CyGame().getCurrentLanguage()
 		tab.attachDropDown("LangHBox", szWidgetName, szDropdownDesc, aszDropdownElements, self.callbackIFace, szCallbackFunction, szWidgetName, iInitialSelection)
 		tab.setLayoutFlag(szWidgetName, "LAYOUT_LEFT")
+
+		# WTP: storage multiplier, military upkeep multiplier and its game speed dependence (applied from the next turn or after loading)
+		import WtpGameOptions
+		aiWtpValues = WtpGameOptions.load()
+		tab.attachSpacer("GameOuterVBox")
+		tab.attachHBox("GameOuterVBox", "WtpStorageHBox")
+		tab.attachLabel("WtpStorageHBox", "WtpStorageLabel", localText.getText("TXT_KEY_WTP_OPT_STORAGE", ()))
+		tab.setToolTip("WtpStorageLabel", localText.getText("TXT_KEY_WTP_OPT_STORAGE_HELP", ()))
+		tab.attachSpacer("WtpStorageHBox")
+		aszWtpStorage = ()
+		for iWtpPercent in WtpGameOptions.STORAGE_PERCENTS:
+			aszWtpStorage = aszWtpStorage + ("%d%%" % iWtpPercent,)
+		tab.attachDropDown("WtpStorageHBox", "WtpStorageDropdownBox", "WtpStorageDropdownBox", aszWtpStorage, self.callbackIFace, "handleWtpStorageDropdownInput", "WtpStorageDropdownBox", aiWtpValues[0])
+		tab.setLayoutFlag("WtpStorageDropdownBox", "LAYOUT_LEFT")
+		tab.setToolTip("WtpStorageDropdownBox", localText.getText("TXT_KEY_WTP_OPT_STORAGE_HELP", ()))
+
+		tab.attachHBox("GameOuterVBox", "WtpUpkeepHBox")
+		tab.attachLabel("WtpUpkeepHBox", "WtpUpkeepLabel", localText.getText("TXT_KEY_WTP_OPT_UPKEEP", ()))
+		tab.setToolTip("WtpUpkeepLabel", localText.getText("TXT_KEY_WTP_OPT_UPKEEP_HELP", ()))
+		tab.attachSpacer("WtpUpkeepHBox")
+		aszWtpUpkeep = ()
+		for iWtpPercent in WtpGameOptions.UPKEEP_PERCENTS:
+			aszWtpUpkeep = aszWtpUpkeep + ("%d%%" % iWtpPercent,)
+		tab.attachDropDown("WtpUpkeepHBox", "WtpUpkeepDropdownBox", "WtpUpkeepDropdownBox", aszWtpUpkeep, self.callbackIFace, "handleWtpUpkeepDropdownInput", "WtpUpkeepDropdownBox", aiWtpValues[1])
+		tab.setLayoutFlag("WtpUpkeepDropdownBox", "LAYOUT_LEFT")
+		tab.setToolTip("WtpUpkeepDropdownBox", localText.getText("TXT_KEY_WTP_OPT_UPKEEP_HELP", ()))
+
+		bWtpSpeed = (aiWtpValues[2] == 1)
+		tab.attachCheckBox("GameOuterVBox", "WtpUpkeepSpeedCheckBox", localText.getText("TXT_KEY_WTP_OPT_UPKEEP_SPEED", ()), self.callbackIFace, "handleWtpUpkeepSpeedClicked", "WtpUpkeepSpeedCheckBox", bWtpSpeed)
+		tab.setToolTip("WtpUpkeepSpeedCheckBox", localText.getText("TXT_KEY_WTP_OPT_UPKEEP_SPEED_HELP", ()))
+
+		bWtpAITrade = (aiWtpValues[3] == 1)
+		tab.attachCheckBox("GameOuterVBox", "WtpAITradeCheckBox", localText.getText("TXT_KEY_WTP_OPT_AI_TRADE", ()), self.callbackIFace, "handleWtpAITradeClicked", "WtpAITradeCheckBox", bWtpAITrade)
+		tab.setToolTip("WtpAITradeCheckBox", localText.getText("TXT_KEY_WTP_OPT_AI_TRADE_HELP", ()))
 
 		########## Lower Panel
 

@@ -409,6 +409,9 @@ public:
 	UnitTypes AI_bestUnit(UnitAITypes eUnitAI = NO_UNITAI, CvArea* pArea = NULL);
 
 	int AI_desiredCityCount();
+	int AI_getCityBrakeLimit(); // WTP: soft limit of the AI settlement brake (game option)
+	// WTP: log of the settlement brake (WTP_AiBrake.txt): a city of ePlayer was founded (iEvent 0), gained by conquest / trade (1) or lost (2: conquered or razed)
+	static void AI_wtpNoteCityEvent(PlayerTypes ePlayer, int iEvent);
 
 	int AI_professionValue(ProfessionTypes eProfession, UnitAITypes eUnitAI) const;
 	int AI_professionGoldValue(ProfessionTypes eProfession);
@@ -524,6 +527,7 @@ public:
 	UnitTypes AI_transportToBuy();
 	enum { WATER_ACCESS_NONE, WATER_ACCESS_DEEP, WATER_ACCESS_SHALLOW, WATER_ACCESS_RIVER };
 	static int AI_firstColonyMinDistance(); // WTP: first colonies of the Europeans are at least this many plots apart
+	static int AI_firstColonyRelaxSteps(); // WTP: steps the first colony rules are relaxed (one per turn from the 12th turn of searching)
 	static int AI_cityWaterAccess(const CvCity& kCity);
 	void AI_doSurplusPioneers();
 	void AI_doNativeMercDefense();
@@ -534,10 +538,17 @@ public:
 	void AI_doWorkforcePlan(); // WTP
 	void AI_doPeaceWarships(); // WTP
 	void AI_updateFullStorage(); // WTP
+	void AI_doWagonImpulse(); // WTP
 	std::map<int, int> m_mapFullStorageSince; // WTP: city ID -> first turn its storage was more than 90% full (not saved)
 	int AI_numWarshipsAsTransports() const; // WTP
 	bool AI_isWorkforcePlanned() const; // WTP: the workforce plan places all colonists of this player (colonial AI)
 	int AI_getWfIdleCount() const { return m_iWfIdleCount; } // WTP: colonists without a job in the last plan
+	// WTP: idle colonist brake (game option GAMEOPTION_AI_IDLE_BRAKE, WtpTiming.h note 41): the last workforce plan left more colonists without a job than
+	// AiIdleColonistsPerCity per colony; then no colonists are bought, idle immigrants stay in Europe, crosses are worth less and idle colonists take weak jobs
+	bool AI_isIdleBrakeActive() const { return m_iWfIdleBrake != 0; }
+	void AI_noteIdleBrake(int iBuySkipped, int iLeftInEurope); // (for the 'idle |' lines of WTP_AiBrake.txt only)
+	bool AI_isIdleKeptOnDock(const CvUnit& kUnit) const; // the brake keeps this colonist on the docks in Europe
+	int AI_numEuropeUnitsToFetch() const; // units in Europe a ship should fetch (without the ones the brake keeps there)
 	static int AI_nativeDeliveryPrice(YieldTypes eYield); // WTP
 	CvCity* AI_wfTeachingVillage(UnitClassTypes eExpertClass, const CvCity& kNearCity, int iMaxDistance = 7) const; // WTP
 	int AI_foodSurplusForNewcomer(const CvCity& kCity, int iSkipUnitID = -1) const; // WTP
@@ -687,6 +698,8 @@ protected:
 	int m_iWarMilitarySpent;
 	int m_iWarCivilianSpent;
 	int m_iNativeTraderTurn; // WTP: the turn the last native trader was equipped in Europe (one about every 8 turns); saved
+	int m_iWagonImpulseTurn; // WTP: the turn the last extra wagon for full inland storage was ordered (one every 10 turns at most); saved
+	int m_iWfIdleBrake; // WTP: 1 while the idle colonist brake is on (set by the workforce plan, read by the next plan and the purchases); saved
 	int m_aiEarlySettlerIDs[2]; // settlers of Opportunistic Resources
 	void AI_startEarlyStrategy();
 	bool AI_doEarlyExplorer();
@@ -707,12 +720,20 @@ protected:
 	std::map<int, int> m_mapWfRecentBuy; // WTP: (city ID * 10000 + unit class) -> turn the plan bought that expert for it (not saved)
 	std::map<std::pair<int, int>, int> m_mapWfUnreachable; // WTP: (unit ID, city ID) -> turn the unit found no way there (not saved)
 	// WTP: travel times of the workforce plan, made at the start of each plan (not saved)
-	std::map<int, std::vector<int> > m_mapWfLandCost; // city ID -> movement cost of a colonist from each plot to the colony (MAX_INT: no way)
+	// WTP: memory: 2 bytes per plot (the costs go up to 40 turns of a colonist, see AI_wfUpdateTravel): one table per colony of the whole map
+	// (Americas Gigantic: 34,816 plots, 68 KB per colony instead of 136 KB with 4 bytes per plot)
+public:
+	typedef std::vector<unsigned short> WfLandCosts;
+	static const int WF_LAND_NO_WAY = 0xFFFF; // the value of a plot without a way to the colony
+protected:
+	std::map<int, WfLandCosts> m_mapWfLandCost; // city ID -> movement cost of a colonist from each plot to the colony (WF_LAND_NO_WAY: no way)
 	std::map<std::pair<int, int>, int> m_mapWfSeaTurns; // (port city ID, city ID) -> turns of a transport from the port to the colony
 	int m_iWfLandMoves; // movement points of a colonist per turn
+	std::vector<int> m_aiWfTravelKey; // WTP: [0] turn of the last calculation of the travel times, then the speed of the colonist and the colonies it was made for (not saved)
 	int m_iWfTravelTurn; // WTP: turn the travel times were made for a human player's colonist (not saved)
 	void AI_wfUpdateTravel(const CvUnit& kColonist);
 public:
+	int AI_wfLandCostKB() const; // WTP: timing log, memory line: the size of the land cost tables
 	void AI_setWfUnreachable(int iUnitID, int iCityID);
 	bool AI_isWfUnreachable(int iUnitID, int iCityID) const;
 	int AI_wfTravelTurns(const CvPlot& kFrom, const CvCity& kTo, int* piPortCityID = NULL, bool bNoShip = false, bool bShipThenWalk = false) const;
@@ -740,6 +761,10 @@ public:
 	void AI_humanFindJobs(const CvUnit& kUnit, std::vector<HumanJob>& aJobs, int iMaxJobs, std::vector<HumanJob>* paFoodJobs = NULL);
 	bool AI_humanFindJob(const CvUnit& kUnit, int& iCityID, ProfessionTypes& eBestProfession, int& iX, int& iY, int& iDisplaceID, int& iTurns, int& iGold);
 	bool AI_humanSeat(CvUnit& kUnit, CvCity& kCity, ProfessionTypes eProfession, int iX, int iY, int iDisplaceID);
+	// expert queue: the city plot for a queued field job without a plot (-1 = none), and seating a queued expert in its job (a regular
+	// colonist in the job makes room; without a free job it joins the colony in its best job)
+	int AI_expertQueuePlot(const CvCity& kCity, ProfessionTypes eProfession, UnitTypes eUnit) const;
+	bool AI_expertQueueSeat(CvUnit& kUnit, CvCity& kCity, ProfessionTypes eProfession, int iX, int iY);
 	int AI_humanIncomingCitizens(const CvCity& kCity) const;
 	int AI_humanUnhappinessWith(const CvCity& kCity, int iNewCitizens) const;
 	int AI_humanPlannedHappiness(const CvCity& kCity, const CvUnit* pExclude) const;
@@ -783,6 +808,7 @@ protected:
 		int iValue;
 		int iPrice;
 		bool bAfrica; // bought in Africa (an African slave as food provider)
+		bool bReplaces; // the colonist replaces a regular colonist in its job (that one is free then); not bought while the idle colonist brake is on
 	};
 	std::vector<WfOpenOpportunity> m_aWfOpenOpportunities;
 	int m_iWfIdleCount; // WTP: colonists without a job in the last plan (not saved)
@@ -870,6 +896,18 @@ protected:
 
 	friend class CvGameTextMgr;
 };
+
+// WTP: figures for the log WTP_AiStats.txt (CvPlayerAI.cpp): iKind 0 = ship refused by the ship limit, 1 = free AI immigrant given, 2 = free AI immigrant skipped by the bonus brake
+void wtpAiStatsNote(PlayerTypes ePlayer, int iKind);
+// WTP: gold income of a colonial player by source for WTP_AiStats.txt (iKind: 0 sales on ships to Europe / Africa / Port Royal, 1 sale of the overflow of a warehouse, 2 domestic market, 3 gold of a deal,
+// 4 all gold the player receives, CvPlayer::changeGold)
+void wtpAiStatsIncome(PlayerTypes ePlayer, int iKind, int iAmount);
+// WTP: a unit of the player came onto the map or left it (CvUnit::jumpTo, CvUnit::setUnitTravelState): CvPlayerAI::AI_desiredCityCount counts the colonists on the map again
+void wtpNoteMapUnitsChange(PlayerTypes ePlayer);
+// WTP: the gold of a sale or a deal with the extra trade percent of the difficulty level for AI to AI (CvPlayer::getExtraTradeMultiplier); notes the amount and the bonus part
+int wtpTradeGoldNoted(const CvPlayer& kPlayer, int iAmount, PlayerTypes eOther, int iKind);
+// the state of all colonial players every 10 turns (called from CvGame::doTurn)
+void wtpLogAiStats();
 
 // helper for accessing static functions
 #define GET_PLAYER CvPlayerAI::getPlayer

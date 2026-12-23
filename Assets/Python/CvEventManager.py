@@ -17,6 +17,7 @@ import CvWorldBuilderScreen
 import CvAdvisorUtils
 import CvRandomEventInterface
 import CvMarketBoom
+import WtpGameOptions
 
 gc = CyGlobalContext()
 localText = CyTranslator()
@@ -27,6 +28,9 @@ class CvEventManager:
 	def __init__(self):
 		#################### ON EVENT MAP ######################
 		self.bCtrl = False
+		# WTP: the state of Ctrl at the last right click on the map (the order to move can reach Python later than the click, when Ctrl is
+		# already released; the state that comes with the order itself is therefore not reliable)
+		self.bCtrlRClick = False
 		self.bShift = False
 		self.bAlt = False
 		self.bAllowCheats = False
@@ -158,6 +162,8 @@ class CvEventManager:
 			CvUtil.EventCreateTradeRoute: ('CreateTradeRoute', self.__eventCreateTradeRouteApply, self.__eventCreateTradeRouteBegin),
 			CvUtil.EventEditTradeRoute: ('EditTradeRoute', self.__eventEditTradeRouteApply, self.__eventEditTradeRouteBegin),
 			CvUtil.EventDiploYieldAmount: ('DiploYieldAmount', self.__eventDiploYieldAmountApply, self.__eventDiploYieldAmountBegin),
+			CvUtil.EventRenameWaypoint: ('RenameWaypoint', self.__eventRenameWaypointApply, self.__eventRenameWaypointBegin),
+			CvUtil.EventRenameTransport: ('RenameTransport', self.__eventRenameTransportApply, self.__eventRenameTransportBegin),
 
 # Dale - AoD: AoDCheatMenu START
 			CvUtil.EventAoDCheatMenu: ('AoDCheatMenu', self.AoDCheatMenuApply, self.AoDCheatMenuBegin),
@@ -211,11 +217,116 @@ class CvEventManager:
 		return 0
 
 #################### ON EVENTS ######################
+	def isCityOrHarbourScreenUp(self):
+		# the city screen or one of the harbour screens (Europe, Africa, Port Royal) is open
+		try:
+			if CyInterface().isCityScreenUp():
+				return True
+			for screenObj in (CvScreensInterface.europeScreen, CvScreensInterface.africaScreen, CvScreensInterface.portroyalScreen):
+				if screenObj.getScreen().isActive():
+					return True
+		except:
+			pass
+		return False
+
 	def onKbdEvent(self, argsList):
 		'keypress handler - return 1 if the event was consumed'
 
 		eventType,key,mx,my,px,py = argsList
 		game = gc.getGame()
+
+		# WTP: Ctrl + Shift + W A S D move the message panel (two keys at once: diagonal)
+		aMoveKeys = [int(InputTypes.KB_A), int(InputTypes.KB_D), int(InputTypes.KB_W), int(InputTypes.KB_S)] # left, right, up, down
+		if (eventType == self.EventKeyUp):
+			try:
+				CvScreensInterface.mainInterface.releaseMessageArrow(aMoveKeys.index(int(key)))
+			except:
+				pass
+		elif (eventType == self.EventKeyDown and self.bShift and self.bCtrl and not self.bAlt):
+			try:
+				if int(key) == int(InputTypes.KB_Q) and CvScreensInterface.mainInterface.isMessagePanelShown():
+					CvScreensInterface.mainInterface.resetMessagePanel()
+					return 1
+				if int(key) in aMoveKeys and CvScreensInterface.mainInterface.isMessagePanelShown():
+					CvScreensInterface.mainInterface.pressMessageArrow(aMoveKeys.index(int(key)))
+					return 1
+			except:
+				pass
+
+		# WTP: Esc held with stacked import / export windows (jumps from the tooltips) closes all of them (the key up can come when no window is open)
+		try:
+			if eventType == self.EventKeyUp and int(key) == int(InputTypes.KB_ESCAPE):
+				CvScreensInterface.mainInterface.bEscHeld = False
+		except:
+			pass
+
+		# WTP: Esc closes the production choice window (a frozen tooltip goes first)
+		try:
+			if eventType == self.EventKeyDown and int(key) == int(InputTypes.KB_ESCAPE) and CvScreensInterface.productionChooserScreen.isOpen() and not CvScreensInterface.productionChooserScreen.isOtherWindowOpen():
+				if CvScreensInterface.mainInterface.isTipFrozen():
+					CvScreensInterface.mainInterface.unfreezeCursorTooltip()
+				else:
+					CvScreensInterface.productionChooserScreen.closeByKey()
+				return 1
+		except:
+			pass
+
+		# WTP: the import / export window of the city screen takes all keys while it is open (Esc closes it)
+		if (CvScreensInterface.tradeRouteScreen.isOpen()):
+			# WTP: nested tooltips in the window: X freezes the tooltip (a short press), unless the search field was clicked (then X is a
+			# letter of the search); Esc takes back the last frozen tooltip first, Shift + X stacks them
+			try:
+				tWin = CvScreensInterface.tradeRouteScreen
+				mi = CvScreensInterface.mainInterface
+				if (eventType == self.EventKeyDown):
+					if int(key) == int(InputTypes.KB_ESCAPE) and mi.isTipFrozen():
+						mi.unfreezeCursorTooltip()
+						return 1
+					if int(key) == int(InputTypes.KB_ESCAPE) and len(mi.aTradeReturn) > 0:
+						mi.keyEscDown()
+					if int(key) == int(InputTypes.KB_X) and not tWin.bSearchSelected and not self.bCtrl and not self.bAlt:
+						if not self.bShift:
+							if mi.keyXDown():
+								return 1
+						elif mi.isTipFrozen() and mi.stackFrozenTips():
+							return 1
+				elif (eventType == self.EventKeyUp):
+					if int(key) == int(InputTypes.KB_X) and mi.bXHeld:
+						if mi.keyXUp():
+							return 1
+			except:
+				pass
+			if (eventType == self.EventKeyDown):
+				try:
+					CvScreensInterface.tradeRouteScreen.handleKey(int(key), self.bCtrl, self.bShift, self.bAlt)
+				except:
+					# (a failed key must not stay unseen: the error goes to the log, the window is drawn again from its data)
+					try:
+						import traceback
+						CvUtil.pyPrint("TradeRouteScreen key: " + traceback.format_exc())
+						CvScreensInterface.tradeRouteScreen.recoverFromError()
+					except:
+						pass
+			elif (eventType == self.EventKeyUp):
+				try:
+					CvScreensInterface.tradeRouteScreen.handleKeyUp(int(key))
+				except:
+					pass
+			return 1
+
+		# WTP: the amount dialog of the transfers (shift + transfer) takes all keys while it is open
+		if (CvScreensInterface.yieldAmountScreen.isOpen()):
+			if (eventType == self.EventKeyDown):
+				try:
+					CvScreensInterface.yieldAmountScreen.handleKey(int(key), self.bCtrl, self.bShift, self.bAlt)
+				except:
+					pass
+			elif (eventType == self.EventKeyUp):
+				try:
+					CvScreensInterface.yieldAmountScreen.handleKeyUp(int(key))
+				except:
+					pass
+			return 1
 
 		if (self.bAllowCheats):
 			# notify debug tools of input to allow it to override the control
@@ -223,8 +334,51 @@ class CvEventManager:
 			if ( CvDebugTools.g_CvDebugTools.notifyInput(argsList) ):
 				return 0
 
+		# WTP: nested tooltips. Esc unfreezes the last frozen tooltip, X (short press) freezes the tooltip that is shown,
+		# X held closes all frozen ones
+		if (eventType == self.EventKeyDown):
+			try:
+				if int(key) == int(InputTypes.KB_ESCAPE) and CvScreensInterface.mainInterface.isTipFrozen():
+					CvScreensInterface.mainInterface.unfreezeCursorTooltip()
+					return 1
+				if int(key) == int(InputTypes.KB_X) and not self.bCtrl and not self.bShift and not self.bAlt:
+					if CvScreensInterface.mainInterface.keyXDown():
+						return 1
+				if int(key) == int(InputTypes.KB_X) and self.bShift and not self.bCtrl and not self.bAlt and CvScreensInterface.mainInterface.isTipFrozen():
+					# Shift + X stacks the frozen tooltips
+					if CvScreensInterface.mainInterface.stackFrozenTips():
+						return 1
+			except:
+				pass
+		elif (eventType == self.EventKeyUp):
+			try:
+				if int(key) == int(InputTypes.KB_X):
+					if CvScreensInterface.mainInterface.keyXUp():
+						return 1
+			except:
+				pass
+
 		if ( eventType == self.EventKeyDown ):
 			theKey=int(key)
+
+			# WTP: Ctrl+Shift+T switches the hover tooltip (own tooltip window at the cursor) on and off
+			if (theKey == int(InputTypes.KB_T) and self.bCtrl and self.bShift and not self.bAlt):
+				CvScreensInterface.mainInterface.toggleHoverTip()
+				return 1
+
+			# WTP: Shift+Alt+L opens the Large Logistics Manager (the overview of all transports)
+			# (not in the city screen and not in the harbour screens of Europe, Africa and Port Royal: the key combination does nothing there)
+			if (theKey == int(InputTypes.KB_L) and self.bShift and self.bAlt and not self.bCtrl and not self.isCityOrHarbourScreenUp()):
+				try:
+					import CvTransportRoutesOverview
+					CvTransportRoutesOverview.g_FromHotkey = True
+					popupInfo = CyPopupInfo()
+					popupInfo.setButtonPopupType(ButtonPopupTypes.BUTTONPOPUP_PYTHON_SCREEN)
+					popupInfo.setText(u"showTransportRoutesOverview")
+					popupInfo.addPopup(gc.getGame().getActivePlayer())
+					return 1
+				except:
+					pass
 
 			if (theKey == int(InputTypes.KB_I) and self.bCtrl and not self.bShift and not self.bAlt):
 				CvScreensInterface.mainInterface.toggleTerritorialInfluence()
@@ -268,8 +422,10 @@ class CvEventManager:
 			CvCameraControls.g_CameraControls.handleInput( theKey )
 
 # Dale - AoD: AoDCheatMenu START
-			if (self.bAllowCheats):		# TAC - Multiplayer - koma13
-				if( theKey == int(InputTypes.KB_Z) and self.bShift and self.bCtrl ) :
+			# WTP: the menu (AI autoplay of N turns, gold) also opens without the cheat code of the game, but never in a network game
+			if (self.bAllowCheats or not gc.getGame().isNetworkMultiPlayer()):		# TAC - Multiplayer - koma13
+				# (Z or Y: the game reads the position of the key, on a German keyboard the Z of the US layout is the Y)
+				if( (theKey == int(InputTypes.KB_Z) or theKey == int(InputTypes.KB_Y)) and self.bShift and self.bCtrl ) :
 					self.beginEvent(CvUtil.EventAoDCheatMenu)
 # Dale - AoD: AoDCheatMenu END
 
@@ -352,10 +508,23 @@ class CvEventManager:
 
 		return 0
 
+	# WTP: a change of the gold with its kind in the ledger of the treasury (window Balance, CvPlayer::noteLedger; iKind: WTP_LEDGER_..., iPartner: a player or -1).
+	# A DLL without the ledger: the plain change
+	def changeGoldLedger(self, player, iChange, iKind, iPartner):
+		if hasattr(player, "changeGoldKind"):
+			player.changeGoldKind(iChange, iKind, iPartner)
+		else:
+			player.changeGold(iChange)
+
 	def onModNetMessage(self, argsList):
 		'Called whenever CyMessageControl().sendModNetMessage() is called - this is all for you modders!'
 
 		iData1, iData2, iData3, iData4, iData5 = argsList
+
+		# WTP: storage / upkeep multiplier of the game options in a network game (iData2: player, iData3: storage index, iData4: upkeep index, iData5: speed dependence)
+		if (iData1 == WtpGameOptions.MSG_OPTIONS):
+			WtpGameOptions.onNetMessage(iData2, iData3, iData4, iData5)
+			return
 
 		# Territorial Influence
 		if (iData1 == 750):
@@ -441,6 +610,30 @@ class CvEventManager:
 	def onWindowActivation(self, argsList):
 		'Called when the game window activates or deactivates'
 		bActive = argsList[0]
+		# the import / export window is closed and opened again, so that the city screen is drawn again
+		try:
+			if bActive:
+				CvScreensInterface.mainInterface.windowActivatedTradeWindow()
+		except:
+			pass
+		# the frozen tooltips are drawn again (their widgets are gone after alt-tab)
+		try:
+			if bActive:
+				CvScreensInterface.mainInterface.windowActivated()
+		except:
+			pass
+		# the amount dialog of the transfers is drawn again (the city screen is not drawn again while it is open)
+		try:
+			if bActive:
+				CvScreensInterface.yieldAmountScreen.windowActivated()
+		except:
+			pass
+		# the production choice window is drawn again (its widgets on the main interface are gone)
+		try:
+			if bActive:
+				CvScreensInterface.productionChooserScreen.windowActivated()
+		except:
+			pass
 
 	def onCityScreenOpen(self, argsList):
 		'Called when the game window activates or deactivates'
@@ -461,10 +654,14 @@ class CvEventManager:
 		return ""
 
 	def onLoadGame(self, argsList):
+		# WTP: storage / upkeep multiplier of the game options
+		WtpGameOptions.applyToGame("LoadGame")
+		CvMarketBoom.resetCache() # (the market boom of the quest list is read from the savegame again)
 		return 0
 
 	def onGameStart(self, argsList):
 		'Called at the start of the game'
+		WtpGameOptions.applyToGame("GameStart")
 		if (gc.getGame().getGameTurnYear() == GlobalDefines.START_YEAR and not gc.getGame().isOption(GameOptionTypes.GAMEOPTION_ADVANCED_START)):
 			for iPlayer in range(gc.getMAX_PLAYERS()):
 				player = gc.getPlayer(iPlayer)
@@ -490,6 +687,12 @@ class CvEventManager:
 
 		CvMarketBoom.checkMarketBoom()
 
+		# WTP: the landmark signs of a map made by the Random New World map script (signs can only be set once the game runs)
+		placeMapSigns = getattr(CvUtil, "placePendingMapSigns", None)
+		if placeMapSigns is not None:
+			CvUtil.placePendingMapSigns = None
+			placeMapSigns()
+
 	def onGameEnd(self, argsList):
 		'Called at the End of the game'
 		print("Game is ending")
@@ -498,6 +701,8 @@ class CvEventManager:
 	def onBeginGameTurn(self, argsList):
 		'Called at the beginning of the end of each turn'
 		iGameTurn = argsList[0]
+		# WTP: storage / upkeep multiplier of the game options
+		WtpGameOptions.applyToGame("BeginGameTurn")
 
 	def onEndGameTurn(self, argsList):
 		'Called at the end of the end of each turn'
@@ -506,6 +711,10 @@ class CvEventManager:
 	def onBeginPlayerTurn(self, argsList):
 		'Called at the beginning of a players turn'
 		iGameTurn, iPlayer = argsList
+		CvMarketBoom.showPendingMessage(iPlayer) # the message of the market boom (waits for the first turn, see CvMarketBoom)
+		# WTP: storage / upkeep multiplier of the game options (also here: the active player starts his turn)
+		if iPlayer == gc.getGame().getActivePlayer():
+			WtpGameOptions.applyToGame("BeginPlayerTurn")
 		CvRandomEventInterface.checkEuropeanBorderDisputeKingWarDemand(iPlayer)
 		CvRandomEventInterface.checkTradeQuestLeadershipChanges(iPlayer)
 
@@ -515,6 +724,12 @@ class CvEventManager:
 
 		CvAdvisorUtils.endTurnNags(iPlayer)
 		CvAdvisorUtils.endTurnFeats(iPlayer)
+		# WTP: our tooltips (frozen ones too) go away at the end of the own turn
+		if iPlayer == gc.getGame().getActivePlayer():
+			try:
+				CvScreensInterface.mainInterface.hideTipsAtTurnEnd()
+			except:
+				pass
 
 	def onEndTurnReady(self, argsList):
 		iGameTurn = argsList[0]
@@ -649,6 +864,15 @@ class CvEventManager:
 		iNumUnits = argsList[2]
 		listUnitIds = argsList[3]
 
+		try:
+			# the target of an order to move can become a waypoint of the unit (tooltips of units, "Set waypoint...")
+			# (Ctrl: the state that the game sends with the order, or the one of the last right click; used up by one order)
+			bCtrlOrder = self.bCtrl or self.bCtrlRClick
+			self.bCtrlRClick = False
+			CvScreensInterface.mainInterface.onWaypointMission(eOwner, eMission, listUnitIds, bCtrlOrder)
+		except:
+			pass
+
 		if (not self.__LOG_PUSH_MISSION):
 			return
 		if pHeadUnit:
@@ -748,6 +972,11 @@ class CvEventManager:
 	def onUnitSelected(self, argsList):
 		pUnit = argsList[0]
 		CvAdvisorUtils.unitSelectedFeats(pUnit)
+		try:
+			# a unit is activated: its tooltip is frozen until the unit gets an order
+			CvScreensInterface.mainInterface.onUnitActivated(pUnit)
+		except:
+			pass
 		
 	def onMissionaryConvertedUnit(self, argsList):
 		pUnit = argsList[0]
@@ -967,6 +1196,11 @@ class CvEventManager:
 	def onMouseEvent(self, argsList):
 		'mouse handler - returns 1 if the event was consumed'
 		eventType,mx,my,px,py,interfaceConsumed,screens = argsList
+		# WTP: remember Ctrl of a right click (Ctrl + right click creates a waypoint, see onSelectionGroupPushMission); another click forgets it
+		if ( eventType == self.EventRButtonDown ):
+			self.bCtrlRClick = self.bCtrl
+		elif ( eventType == self.EventLButtonDown ):
+			self.bCtrlRClick = False
 		# WTP: territorial influence and pioneer plan take the clicks on the map (no unit is selected or moved meanwhile)
 		if ( px!=-1 and py!=-1 and not interfaceConsumed and (eventType == self.EventLButtonDown or eventType == self.EventRButtonDown) ):
 			if CvScreensInterface.mainInterface.handleMapClick(eventType == self.EventLButtonDown, px, py):
@@ -1030,6 +1264,12 @@ class CvEventManager:
 		iMax = argsList[2]
 		if iMax <= 0:
 			return
+		# WTP: the amount dialog with keys and mouse wheel (CvYieldAmountScreen), the popup below if it cannot be opened
+		try:
+			if CvScreensInterface.yieldAmountScreen.open(iYield, -1, iMax, -1, False, iFromPlayer) != 0:
+				return
+		except:
+			pass
 		popup = CyPopup(CvUtil.EventDiploYieldAmount, EventContextTypes.EVENTCONTEXT_ALL, True)
 		popup.setUserData((iFromPlayer, iYield))
 		popup.setBodyString(localText.getText("TXT_KEY_SELECT_YIELD_POPUP", (gc.getYieldInfo(iYield).getTextKey(),)), CvUtil.FONT_LEFT_JUSTIFY)
@@ -1204,6 +1444,38 @@ class CvEventManager:
 		if (getChtLvl() > 0):
 			CvDebugTools.CvDebugTools().applyWonderMovie( (popupReturn) )
 
+	# the small window to rename a waypoint of the tooltips of units (argsList: (number of the waypoint, its name with the number in front))
+	def __eventRenameWaypointBegin(self, argsList):
+		popup = CyPopup(CvUtil.EventRenameWaypoint, EventContextTypes.EVENTCONTEXT_ALL, True)
+		popup.setUserData((argsList[0],))
+		popup.setBodyString(localText.getText("TXT_KEY_WTP_WAYPOINT_RENAME", ()), CvUtil.FONT_CENTER_JUSTIFY)
+		popup.createEditBox(argsList[1], 0)
+		popup.setEditBoxMaxCharCount(30, 30, 0)
+		popup.launch(True, PopupStates.POPUPSTATE_IMMEDIATE)
+
+	def __eventRenameWaypointApply(self, playerID, userData, popupReturn):
+		try:
+			CvScreensInterface.mainInterface.applyWaypointRename(playerID, userData[0], popupReturn.getEditBoxString(0))
+		except:
+			pass
+
+	# WTP: the transport overview asks for the name of a transport (the popup is made there)
+	def __eventRenameTransportBegin(self, argsList):
+		return
+
+	def __eventRenameTransportApply(self, playerID, userData, popupReturn):
+		iUnitID = userData[0]
+		unit = gc.getPlayer(playerID).getUnit(iUnitID)
+		if unit is None or unit.isNone():
+			return
+		if popupReturn.getButtonClicked() != 0: # Cancel: the old name stays
+			return
+		newName = popupReturn.getEditBoxString(0).strip()
+		if (len(newName) > 25):
+			newName = newName[:25]
+		if len(newName) > 0 and newName != unit.getNameNoDesc():
+			unit.setName(newName)
+
 	def __eventEditUnitNameBegin(self, argsList):
 		pUnit = argsList
 		popup = CyPopup(CvUtil.EventEditUnitName, EventContextTypes.EVENTCONTEXT_ALL, True)
@@ -1270,7 +1542,7 @@ class CvEventManager:
 		popup.addButton(localText.getText("TXT_KEY_CHEATMENU_CANCEL", ()))
 		popup.addSeparator()
 		popup.setBodyString(localText.getText("TXT_KEY_AIAUTOPLAY", ()), CvUtil.FONT_CENTER_JUSTIFY)
-		popup.createSpinBox(0, "", 0, 5, 300, 0)
+		popup.createSpinBox(0, "", 0, 5, 600, 0)
 		popup.addButton(localText.getText("TXT_KEY_AIAUTOPLAY10", ()))
 		popup.addButton(localText.getText("TXT_KEY_AIAUTOPLAY50", ()))
 		popup.addSeparator()
@@ -1297,12 +1569,13 @@ class CvEventManager:
 			CyGame().setAIAutoPlay(50)
 		iMoneyTree = 0
 		iMoneyTree = popupReturn.getSpinnerWidgetValue(int(1))
+		# (WTP: the gold of this menu counts as "other" in the ledger of the treasury, window Balance: kind 0)
 		if (iMoneyTree > 0):
-			iPlayer.changeGold(iMoneyTree)
+			self.changeGoldLedger(iPlayer, iMoneyTree, 0, -1)
 		if (autoIdx == 3):
-			iPlayer.changeGold(1000)
+			self.changeGoldLedger(iPlayer, 1000, 0, -1)
 		if (autoIdx == 4):
-			iPlayer.changeGold(5000)
+			self.changeGoldLedger(iPlayer, 5000, 0, -1)
 		return
 # Dale - AoD: AoDCheatMenu END
 
@@ -1344,14 +1617,14 @@ class CvEventManager:
 		elif iMode == SELL_SHIP_IN_EUROPE:
 			if (not transport.isNone() and not iSellPrice == -1):
 				transport.kill(False)
-				player.changeGold(iSellPrice)
+				self.changeGoldLedger(player, iSellPrice, 9, player.getParent()) # (WTP: the ledger of the treasury: units sold, kind 9 = WTP_LEDGER_UNITS)
 				CyInterface().setDirty(InterfaceDirtyBits.EuropeScreen_DIRTY_BIT, True)
 				CyInterface().setDirty(InterfaceDirtyBits.AfricaScreen_DIRTY_BIT, True)
 				CyInterface().setDirty(InterfaceDirtyBits.PortRoyalScreen_DIRTY_BIT, True)
 		elif iMode == LIFT_BOYCOTT_IN_EUROPE:
 			if (not iYield == -1 and (player.getGold() - iBoycottPrice) >= 0):
 				player.setYieldEuropeTradable(iYield, True)
-				player.changeGold(-iBoycottPrice)
+				self.changeGoldLedger(player, -iBoycottPrice, 16, player.getParent()) # (WTP: the ledger of the treasury: demands of the king, kind 16 = WTP_LEDGER_DEMANDS)
 				CyInterface().setDirty(InterfaceDirtyBits.EuropeScreen_DIRTY_BIT, True)
 				CyInterface().setDirty(InterfaceDirtyBits.AfricaScreen_DIRTY_BIT, True)
 				

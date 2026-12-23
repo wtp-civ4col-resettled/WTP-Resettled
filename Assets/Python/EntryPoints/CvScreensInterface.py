@@ -10,7 +10,15 @@ import CvAchieveAdvisor
 # Achievements END
 # TAC - Trade Route Advisor - koma13 - START
 import CvTradeRoutesAdvisor
+import CvTransportRoutesOverview
+import CvMarketStatsScreen
+import CvGrowthStatsScreen
+import CvBalanceStatsScreen
 # TAC - Trade Route Advisor - koma13 - END
+import CvTradeRouteScreen
+import CvYieldAmountScreen
+import CvExpertQueueScreen # expert queue
+import CvProductionChooserScreen # WTP: production choice
 
 import CvRevolutionAdvisor
 import CvMilitaryAdvisor
@@ -72,6 +80,71 @@ def showMainInterface():
 	DesyncDetectorInstance = gc.startDesyncMonitor()
 	mainInterface.interfaceScreen()
 
+# WTP: the own waypoints for the window "Select destination" of the Go to button (called by the DLL): one line per waypoint "x<TAB>y<TAB>text",
+# without the waypoints that lead to an own colony (those are listed as colonies anyway); the waypoints of ships for ships, the others for land units
+def getGotoWaypoints(argsList):
+	try:
+		iUnit = argsList[0]
+		ePlayer = gc.getGame().getActivePlayer()
+		pUnit = gc.getPlayer(ePlayer).getUnit(iUnit)
+		bSea = mainInterface.isSeaUnit(pUnit)
+		szResult = u""
+		for tEntry in mainInterface.getWaypointView(bSea, ePlayer):
+			if mainInterface.getOwnColonyAt(tEntry[1], tEntry[2], ePlayer) is not None:
+				continue
+			szResult += u"%d\t%d\t%s\n" % (tEntry[1], tEntry[2], tEntry[4].replace(u"\t", u" ").replace(u"\n", u" "))
+		return szResult
+	except:
+		return u""
+
+# WTP: the name of a waypoint of the player on the map (for the DLL: a colonist that was born goes to a waypoint of his colony); empty if there is none at x, y
+def getWaypointNameAt(argsList):
+	try:
+		iX = argsList[0]
+		iY = argsList[1]
+		for tEntry in mainInterface.getWaypointView(False, gc.getGame().getActivePlayer()):
+			if tEntry[1] == iX and tEntry[2] == iY:
+				return tEntry[4]
+	except:
+		pass
+	return u""
+
+# WTP: the name of the target of the waypoint of a settlement (Player.getNativeWaypoint): a colony, or a waypoint on the map (1000000 + plot index); the
+# coordinates if the waypoint was deleted meanwhile, empty if there is no target
+def getWaypointTargetName(iTarget):
+	try:
+		if iTarget < 0:
+			return u""
+		pPlayer = gc.getPlayer(gc.getGame().getActivePlayer())
+		if iTarget >= 1000000:
+			pPlot = gc.getMap().plotByIndex(iTarget - 1000000)
+			szName = getWaypointNameAt([pPlot.getX(), pPlot.getY()])
+			if len(szName) == 0:
+				szName = u"%d,%d" % (pPlot.getX(), pPlot.getY())
+			return szName
+		pCity = pPlayer.getCity(iTarget)
+		if pCity is not None and not pCity.isNone():
+			return pCity.getName()
+	except:
+		pass
+	return u""
+
+# WTP: the entry "Set waypoint..." of the window "Select destination" (called by the DLL): the same as the line of the tooltip of the unit
+def startGotoWaypointMode(argsList):
+	try:
+		pUnit = gc.getPlayer(gc.getGame().getActivePlayer()).getUnit(argsList[0])
+		if pUnit is not None and not pUnit.isNone():
+			mainInterface.startWaypointMode(pUnit)
+	except:
+		pass
+
+# Shift + click on the button "Load cargo": the tooltip of the ship opens frozen (called by the DLL after the goods are loaded)
+def wtpShowLoadedUnitTip(argsList):
+	try:
+		mainInterface.showLoadedUnitTip(argsList[0])
+	except:
+		pass
+
 def numPlotListButtons():
 	return mainInterface.numPlotListButtons()
 
@@ -111,6 +184,15 @@ def showAchieveAdvisorScreen():
 		achieveAdvisor.interfaceScreen()
 # Achievements END
 
+# WTP: the DLL asks for the amount of goods to transfer (instead of the spin box popup of the game); returns 1 if the dialog is open
+yieldAmountScreen = CvYieldAmountScreen.CvYieldAmountScreen()
+def askYieldAmount(argsList):
+	try:
+		return yieldAmountScreen.open(argsList[0], argsList[1], argsList[2], argsList[3], argsList[4] != 0, argsList[5])
+	except:
+		pass
+		return 0
+
 # TAC - Trade Routes Advisor - koma13 - START
 tradeRoutesAdvisor = CvTradeRoutesAdvisor.CvTradeRoutesAdvisor()
 def showTradeRoutesAdvisor(argsList):
@@ -118,6 +200,63 @@ def showTradeRoutesAdvisor(argsList):
 	if (-1 != CyGame().getActivePlayer()):
 		tradeRoutesAdvisor.interfaceScreen()
 # TAC - Trade Routes Advisor - koma13 - END
+
+# WTP: overview of the trade route assignments of all transports (button of the trade routes tab of the domestic advisor)
+transportRoutesOverview = CvTransportRoutesOverview.CvTransportRoutesOverview()
+# WTP: the DLL offers a numbered name for a transport that was just automated / got its first trade route
+def askTransportName(argsList):
+	CvTransportRoutesOverview.offerTransportName(argsList[0], argsList[1])
+
+def showTransportRoutesOverview(argsList):
+	DesyncDetectorInstance = gc.startDesyncMonitor()
+	if (-1 != CyGame().getActivePlayer()):
+		# WTP: Shift + click on the automation button of a transport in the HUD (the DLL: data2 = 1, data1 = the transport): the window opens on its details
+		try:
+			if len(argsList) > 1 and argsList[1] == 1 and argsList[0] >= 0:
+				CvTransportRoutesOverview.g_FocusUnit = argsList[0]
+				CvTransportRoutesOverview.g_FromHotkey = True # (closing it shows the game again)
+		except:
+			pass
+		transportRoutesOverview.interfaceScreen()
+
+# WTP: markets and custom houses of the colonies (button of the Large Logistics Manager)
+marketStatsScreen = CvMarketStatsScreen.CvMarketStatsScreen()
+def showMarketStatsScreen(argsList):
+	DesyncDetectorInstance = gc.startDesyncMonitor()
+	if (-1 != CyGame().getActivePlayer()):
+		marketStatsScreen.interfaceScreen()
+# WTP: growth and production of the colonies (button of the Large Logistics Manager)
+growthStatsScreen = CvGrowthStatsScreen.CvGrowthStatsScreen()
+def showGrowthStatsScreen(argsList):
+	DesyncDetectorInstance = gc.startDesyncMonitor()
+	if (-1 != CyGame().getActivePlayer()):
+		growthStatsScreen.interfaceScreen()
+# WTP: balance: income and expenses of the player (button of the Large Logistics Manager)
+balanceStatsScreen = CvBalanceStatsScreen.CvBalanceStatsScreen()
+def showBalanceStatsScreen(argsList):
+	DesyncDetectorInstance = gc.startDesyncMonitor()
+	if (-1 != CyGame().getActivePlayer()):
+		balanceStatsScreen.interfaceScreen()
+# expert queue - start
+expertQueueScreen = CvExpertQueueScreen.CvExpertQueueScreen()
+def showExpertQueueScreen(argsList):
+	DesyncDetectorInstance = gc.startDesyncMonitor()
+	if (-1 != CyGame().getActivePlayer()):
+		iCityID = -1
+		if argsList:
+			iCityID = argsList[0]
+		expertQueueScreen.interfaceScreen(iCityID)
+# expert queue - end
+
+# WTP: window of the production choice: called by CvDLLButtonPopup::launchProductionPopup instead of the popup
+# (argsList: city ID, order type, data, finished); 1 = the window takes it, 0 = the popup is used
+productionChooserScreen = CvProductionChooserScreen.CvProductionChooserScreen()
+def showProductionChooser(argsList):
+	if (-1 == CyGame().getActivePlayer()):
+		return 0
+	return productionChooserScreen.request(argsList[0], argsList[1], argsList[2], argsList[3] != 0)
+def showProductionChooserNext(argsList):
+	productionChooserScreen.showNext()
 
 revolutionAdvisor = CvRevolutionAdvisor.CvRevolutionAdvisor()
 def showRevolutionAdvisorScreen(argsList):
@@ -577,9 +716,36 @@ def mouseOverPlot (argsList):
 	if (WORLDBUILDER_SCREEN == argsList[0]):
 		worldBuilderScreen.mouseOverPlot(argsList)
 
+# WTP: the DLL asks for the import / export settings of a city (instead of its popup); returns 1 if the window is open
+tradeRouteScreen = CvTradeRouteScreen.CvTradeRouteScreen()
+def askTradeRouteSetup(argsList):
+	try:
+		if not CvTradeRouteScreen.isNewWindowEnabled():
+			return 0 # (game option off: the DLL shows its own popup)
+		return tradeRouteScreen.open(argsList[0], argsList[1] != 0)
+	except:
+		import traceback
+		CvTradeRouteScreen.logTrade(traceback.format_exc())
+		return 0
+
 def handleInput (argsList):
 	' handle input is called when a screen is up '
 	inputClass = PyScreenInput.ScreenInput(argsList)
+
+	# WTP: the buttons of the import / export window of the city screen
+	if (tradeRouteScreen.isOpen()):
+		if (tradeRouteScreen.handleEmbeddedInput(inputClass)):
+			return 0
+
+	# WTP: the rows and buttons of the production choice window (drawn on the main interface)
+	if (productionChooserScreen.isOpen()):
+		if (productionChooserScreen.handleInput(inputClass)):
+			return 0
+
+	# WTP: the buttons of the amount dialog when it is drawn on a harbor screen
+	if (yieldAmountScreen.isOpen() and yieldAmountScreen.isEmbedded()):
+		if (yieldAmountScreen.handleEmbeddedInput(inputClass)):
+			return 0
 
 	# allows overides for mods
 	ret = CvScreenUtilsInterface.getScreenUtils().handleInput( (inputClass.getPythonFile(),inputClass) )
@@ -601,7 +767,33 @@ def update (argsList):
 		screen = HandleInputMap.get(argsList[0])
 		screen.update(argsList[1])
 
+	# WTP: the mouse wheel of the import / export window of the city screen
+	if (tradeRouteScreen.isOpen()):
+		tradeRouteScreen.update(argsList[1])
+
+	# WTP: the mouse wheel of the amount dialog when it is drawn on a harbor screen
+	if (yieldAmountScreen.isOpen() and yieldAmountScreen.isEmbedded() and argsList[0] != YIELD_AMOUNT and not yieldAmountScreen.isHostMain()): # (on the main interface its own update does it: not twice per frame)
+		yieldAmountScreen.update(argsList[1])
+
+# WTP: diplomacy opened from the native info tab of the domestic advisor
+bReturnToDomesticAfterDiplomacy = False
+
+# WTP: screen id of a trade screen opened from the exported goods tab of the domestic advisor (-1: none)
+iReturnToDomesticScreen = -1
+
 def onClose (argsList):
+	global iReturnToDomesticScreen
+	# WTP: back to the domestic advisor (exported goods tab) when the trade screen opened from there is closed
+	if (iReturnToDomesticScreen != -1 and argsList[0] == iReturnToDomesticScreen):
+		iReturnToDomesticScreen = -1
+		try:
+			popupInfo = CyPopupInfo()
+			popupInfo.setButtonPopupType(ButtonPopupTypes.BUTTONPOPUP_PYTHON_SCREEN)
+			popupInfo.setText(u"showDomesticAdvisor")
+			popupInfo.addPopup(CyGame().getActivePlayer())
+		except:
+			pass
+
 	# allows overides for mods
 	if (CvScreenUtilsInterface.getScreenUtils().onClose(argsList)):
 		return
@@ -646,6 +838,7 @@ def minimapClicked (argsList):
 
 	if (MILITARY_ADVISOR == argsList[0]):
 		militaryAdvisor.minimapClicked()
+	# WTP: the minimap of the Large Logistics Manager only shows the transports (a click on it does nothing)
 	return
 
 ############################################################################
@@ -667,7 +860,27 @@ def handleForward(screens):
 	return 0
 
 def getWidgetHelp(argsList):
+	szText = getWidgetHelpText(argsList)
+	# WTP: the own tooltip window at the cursor shows the same text
+	try:
+		mainInterface.widgetHelpSeen(szText, argsList[1])
+		# the HUD elements of the mod give their help text through here: with the diplomacy screen open the game would show it a second time
+		if mainInterface.bHoverTip and gc.getGame().isDiplomacyUp():
+			return u""
+	except:
+		pass
+	return szText
+
+def getWidgetHelpText(argsList):
 	iScreen = argsList[0]
+	# WTP: the tooltips of the import / export window of the city screen
+	if (tradeRouteScreen.isOpen() and argsList[1] == WidgetTypes.WIDGET_GENERAL and argsList[2] >= 41001 and argsList[2] < 43000):
+		return tradeRouteScreen.getHelp(argsList[2])
+	# WTP: the move buttons of the amount dialog
+	if (yieldAmountScreen.isOpen() and argsList[1] == WidgetTypes.WIDGET_GENERAL and argsList[2] >= 40010 and argsList[2] < 40014):
+		if (yieldAmountScreen.iFromPlayer >= 0):
+			return CyTranslator().getText("TXT_KEY_WTP_YIELD_AMOUNT_MOVE_HELP", (yieldAmountScreen.iGX, yieldAmountScreen.iGY)) # (the diplomacy gets no keys)
+		return CyTranslator().getText("TXT_KEY_WTP_YIELD_AMOUNT_MOVE_HELP_KEYS", (yieldAmountScreen.iGX, yieldAmountScreen.iGY))
 	if (HandleMouseoverMap.has_key(iScreen)):
 		screen = HandleMouseoverMap.get(iScreen)
 		return screen.getWidgetHelp(argsList)
@@ -778,7 +991,12 @@ HandleCloseMap = {  DAWN_OF_MAN : dawnOfMan,
 				# add new screens here
 				# TAC - Trade Routes Advisor - koma13 - START
 					TRADE_ROUTES_ADVISOR : tradeRoutesAdvisor,
+					YIELD_AMOUNT : yieldAmountScreen,
 				# TAC - Trade Routes Advisor - koma13 - END
+					TRANSPORT_ROUTES_OVERVIEW : transportRoutesOverview,
+					MARKET_STATS_SCREEN : marketStatsScreen,
+					GROWTH_STATS_SCREEN : growthStatsScreen,
+					BALANCE_STATS_SCREEN : balanceStatsScreen,
 				}
 #######################################################################################
 ## Handle Mouseover Map
@@ -852,8 +1070,14 @@ HandleInputMap = {  MAIN_INTERFACE : mainInterface,
 # Achievements END
 				# TAC - Trade Routes Advisor - koma13 - START
 					TRADE_ROUTES_ADVISOR : tradeRoutesAdvisor,
+					YIELD_AMOUNT : yieldAmountScreen,
 				# TAC - Trade Routes Advisor - koma13 - END
+					TRANSPORT_ROUTES_OVERVIEW : transportRoutesOverview,
+					MARKET_STATS_SCREEN : marketStatsScreen,
+					GROWTH_STATS_SCREEN : growthStatsScreen,
+					BALANCE_STATS_SCREEN : balanceStatsScreen,
 					XML_EDITOR : xmlEditor,
+					EXPERT_QUEUE_SCREEN : expertQueueScreen, # expert queue
 				}
 
 #######################################################################################

@@ -1,6 +1,7 @@
 // cityAI.cpp
 
 #include "CvGameCoreDLL.h"
+#include "WtpTiming.h"
 #include "CvGlobals.h"
 #include "CvGameCoreUtils.h"
 #include "CvCityAI.h"
@@ -98,6 +99,7 @@ void CvCityAI::AI_reset()
 
 void CvCityAI::AI_doTurn()
 {
+	WtpTiming::Scope wtpTimer(WtpTiming::SLOT_CITYAI_DOTURN);
 #ifdef PROFILING_ENABLED
 	Profiler profileSession(isNative() ? "CvCityAI::AI_doTurn (native)" : "CvCityAI::AI_doTurn");
 #endif
@@ -210,6 +212,43 @@ void CvCityAI::AI_assignWorkingPlots()
 			}
 		}
 		AI_setAssignWorkDirty(false);
+		return;
+	}
+
+	// WTP (user 2026-12-19): the citizen automation of a colony of the human player is off by default: nobody is moved from his job. A citizen without
+	// a job (new in the colony, or his plot is gone) gets the best free job once; then the citizens are locked (the automation button of the city screen
+	// switches the full assignment on, see CvCity::setAllCitizensAutomated). A citizen that could not get a job stays unlocked and is tried again
+	if (isHuman() && !isNative() && !isCitizenAutomation() && !isCitizenFullAssign())
+	{
+		// a citizen who got a profession outside of the colony (Colonist, a soldier, ...) leaves the colony here, as in the full assignment below (it
+		// stayed inside as a unit nobody could see, when this branch came first: 'removeNonCityPopulationUnits')
+		jobMutex.lock();
+		removeNonCityPopulationUnits();
+		jobMutex.unlock();
+		for (uint i = 0; i < m_aPopulationUnits.size(); ++i)
+		{
+			CvUnit* const pCitizen = m_aPopulationUnits[i];
+			if (pCitizen == NULL || pCitizen->isColonistLocked())
+			{
+				continue;
+			}
+			if (pCitizen->getProfession() == NO_PROFESSION
+				|| (GC.getProfessionInfo(pCitizen->getProfession()).isWorkPlot() && getPlotWorkedByUnit(pCitizen) == NULL))
+			{
+				AI_assignFreeJob(*pCitizen);
+			}
+			if (pCitizen->getProfession() != NO_PROFESSION
+				&& (!GC.getProfessionInfo(pCitizen->getProfession()).isWorkPlot() || getPlotWorkedByUnit(pCitizen) != NULL))
+			{
+				pCitizen->setColonistLocked(true);
+			}
+		}
+		AI_setAssignWorkDirty(false);
+		if ((getOwnerINLINE() == GC.getGameINLINE().getActivePlayer()) && isCitySelected())
+		{
+			gDLL->getInterfaceIFace()->setDirty(CitizenButtons_DIRTY_BIT, true);
+			gDLL->getInterfaceIFace()->setDirty(CityScreen_DIRTY_BIT, true);
+		}
 		return;
 	}
 
@@ -606,10 +645,12 @@ void CvCityAI::AI_chooseProduction()
 				}
 			}
 
-			// Erik: Only consider building a coastal transport if at least one other city is coastally reachable and the water area is valid
-			if (pWaterArea != NULL && AI_hasCoastalRoute())
+			// Erik: Only consider building a coastal transport if the water area is valid
+			// WTP (user 2026-12-05): one per two coastal colonies, rounded up, without the check of a coastal route within 5 turns
+			// through own territory (it kept the Swedes without a coastal transport for 80 turns)
+			if (pWaterArea != NULL)
 			{
-				if ((GET_PLAYER(getOwnerINLINE()).AI_totalWaterAreaUnitAIs(pWaterArea, UNITAI_TRANSPORT_COAST)) < kPlayer.countNumCoastalCities() / 2)
+				if ((GET_PLAYER(getOwnerINLINE()).AI_totalWaterAreaUnitAIs(pWaterArea, UNITAI_TRANSPORT_COAST)) < (kPlayer.countNumCoastalCities() + 1) / 2)
 				{
 					if (AI_chooseUnit(UNITAI_TRANSPORT_COAST))
 					{
@@ -769,10 +810,12 @@ UnitTypes CvCityAI::AI_bestUnit(bool bAsync, UnitAITypes* peBestUnitAI, bool bPi
 
 					int iValue = 0;
 
-					if (pWaterArea != NULL && AI_hasCoastalRoute())
+					// OOS: bAsync = the production popup on the owner's machine only (the coastal route check, which created a pathing
+					// unit, is gone).
+					// WTP (user 2026-12-05): the same need as in AI_chooseProduction (one per two coastal colonies, rounded up)
+					if (pWaterArea != NULL)
 					{
-						const int iAreaCities = area()->getCitiesPerPlayer(getOwnerINLINE());
-						if (GET_PLAYER(getOwnerINLINE()).AI_totalWaterAreaUnitAIs(pWaterArea, UNITAI_TRANSPORT_COAST) <= iAreaCities / 2)
+						if (GET_PLAYER(getOwnerINLINE()).AI_totalWaterAreaUnitAIs(pWaterArea, UNITAI_TRANSPORT_COAST) < (GET_PLAYER(getOwnerINLINE()).countNumCoastalCities() + 1) / 2)
 						{
 							iValue = GET_PLAYER(getOwnerINLINE()).AI_unitAIValueMultipler(eUnitAI);
 						}
@@ -1014,7 +1057,9 @@ bool CvCityAI::AI_hasCoastalRoute() const
 			// Determine if these cities share a common water area
 			if (waterArea() == pLoopCity->waterArea())
 			{
-				static const UnitTypes eShipUnit = GC.getCivilizationInfo(getCivilizationType()).getCivilizationUnits(UNITCLASS_SMALL_COASTAL_SHIP);
+				// Not static: a static kept the unit of whichever civilization called first in this
+				// game session, which can differ between machines.
+				const UnitTypes eShipUnit = GC.getCivilizationInfo(getCivilizationType()).getCivilizationUnits(UNITCLASS_SMALL_COASTAL_SHIP);
 				FAssert(eShipUnit != NO_UNIT);
 
 				// Check if there's a coastal / cultural route between the cities
@@ -2879,6 +2924,13 @@ void CvCityAI::AI_doNativeTrade()
 		}
 	}
 
+	// the good is also chosen when this city only produces it and stores less than it needs itself: the amount above was then negative, this city
+	// got the good and the other city lost it, down to below zero ("Negative cargo stored error" in a native village)
+	if (iChange <= 0)
+	{
+		return;
+	}
+
 	changeYieldStored(eBestYield, -iChange);
 	pBestCity->changeYieldStored(eBestYield, iChange);
 }
@@ -3710,6 +3762,7 @@ BestJob AI_findBestJob(const CvCityAI& kCity, ProfessionTypes eProfession, const
 // WTP, Slave AI - START
 bool CvCityAI::AI_hasSuitableJob(const CvUnit& kUnit, bool bIndoorOnly) const
 {
+	WtpTiming::Scope wtpColTimer(WtpTiming::SLOT_COL_HASJOB); // WTP: timing log
 	const std::vector<std::vector<ProfessionTypes> >& groups =
 		GET_PLAYER(getOwnerINLINE()).m_professionGroups;
 

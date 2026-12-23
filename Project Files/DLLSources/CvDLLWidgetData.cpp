@@ -22,6 +22,311 @@
 #include "CvPythonCaller.h"
 #include "DesyncMonitor.h"
 
+// expert queue - start
+// City screen widgets (citizen, building slot or picture, field plot) -> the job spot they stand for.
+// eProfession: the citizen's job if the widget is a citizen in a building (only its entries count), else NO_PROFESSION.
+// UI only: reads synced state, never changes it.
+static CvCity* getExpertQueueSpot(const CvWidgetDataStruct& widgetDataStruct, int& iBuilding, int& iCityPlot, ProfessionTypes& eProfession)
+{
+	iBuilding = -1;
+	iCityPlot = -1;
+	eProfession = NO_PROFESSION;
+
+	CvCity* pCity = gDLL->getInterfaceIFace()->getHeadSelectedCity();
+	if (widgetDataStruct.m_eWidgetType == WIDGET_CITIZEN && widgetDataStruct.m_iData2 != -1)
+	{
+		// citizen widgets outside the city screen carry their city (same as parseCitizenHelp)
+		pCity = GET_PLAYER(GC.getGameINLINE().getActivePlayer()).getCity(widgetDataStruct.m_iData2);
+	}
+	if (pCity == NULL || pCity->getOwnerINLINE() != GC.getGameINLINE().getActivePlayer() || !pCity->isHuman())
+	{
+		return NULL;
+	}
+
+	switch (widgetDataStruct.m_eWidgetType)
+	{
+	case WIDGET_CITIZEN:
+		{
+			const CvUnit* pUnit = pCity->getPopulationUnitById(widgetDataStruct.m_iData1);
+			if (pUnit == NULL)
+			{
+				return NULL;
+			}
+			const CvPlot* pWorkedPlot = pCity->getPlotWorkedByUnit(pUnit);
+			if (pWorkedPlot != NULL)
+			{
+				iCityPlot = pCity->getCityPlotIndex(pWorkedPlot);
+			}
+			else
+			{
+				eProfession = pUnit->getProfession();
+				if (eProfession == NO_PROFESSION || GC.getProfessionInfo(eProfession).getSpecialBuilding() == NO_SPECIALBUILDING)
+				{
+					return NULL;
+				}
+				iBuilding = pCity->getDominantBuilding((SpecialBuildingTypes)GC.getProfessionInfo(eProfession).getSpecialBuilding());
+			}
+		}
+		break;
+	case WIDGET_ASSIGN_CITIZEN_TO_BUILDING:
+		// data2 is a building of the slot's special building type; use the one the city actually has
+		if (widgetDataStruct.m_iData2 >= 0 && widgetDataStruct.m_iData2 < GC.getNumBuildingInfos())
+		{
+			iBuilding = pCity->getDominantBuilding((SpecialBuildingTypes)GC.getBuildingInfo((BuildingTypes)widgetDataStruct.m_iData2).getSpecialBuildingType());
+		}
+		break;
+	case WIDGET_ASSIGN_CITIZEN_TO_PLOT:
+	case WIDGET_CITY_PLOT_INFO:
+		iCityPlot = widgetDataStruct.m_iData1;
+		break;
+	default:
+		return NULL;
+	}
+
+	if (iBuilding < 0 && (iCityPlot <= CITY_HOME_PLOT || iCityPlot >= NUM_CITY_PLOTS))
+	{
+		return NULL;
+	}
+	return pCity;
+}
+
+static void appendExpertQueueHint(const CvWidgetDataStruct& widgetDataStruct, CvWStringBuffer& szBuffer)
+{
+	int iBuilding, iCityPlot;
+	ProfessionTypes eCitizenProfession;
+	const CvCity* pCity = getExpertQueueSpot(widgetDataStruct, iBuilding, iCityPlot, eCitizenProfession);
+	if (pCity == NULL)
+	{
+		return;
+	}
+	const CvPlayer& kPlayer = GET_PLAYER(pCity->getOwnerINLINE());
+	int iQueued = 0;
+	for (int i = 0; i < kPlayer.getExpertQueueSize(); ++i)
+	{
+		const CvPlayer::ExpertQueueEntry& kEntry = kPlayer.getExpertQueueEntry(i);
+		if (kEntry.iCityID != pCity->getID())
+		{
+			continue;
+		}
+		if (kEntry.eProfession == NO_PROFESSION)
+		{
+			// experts without a job are requested at the school or the stockade/fort
+			if (iBuilding >= 0 && eCitizenProfession == NO_PROFESSION && kPlayer.isExpertQueueFreeUnitForBuilding(kEntry.eUnit, (BuildingTypes)iBuilding))
+			{
+				++iQueued;
+			}
+			continue;
+		}
+		const CvProfessionInfo& kProfession = GC.getProfessionInfo(kEntry.eProfession);
+		if (iBuilding >= 0)
+		{
+			if (!kProfession.isWorkPlot() && kProfession.getSpecialBuilding() == GC.getBuildingInfo((BuildingTypes)iBuilding).getSpecialBuildingType()
+				&& (eCitizenProfession == NO_PROFESSION || eCitizenProfession == kEntry.eProfession))
+			{
+				++iQueued;
+			}
+		}
+		else if (kEntry.iCityPlot == iCityPlot)
+		{
+			++iQueued;
+		}
+	}
+	if (!szBuffer.isEmpty())
+	{
+		szBuffer.append(NEWLINE);
+	}
+	if (eCitizenProfession != NO_PROFESSION)
+	{
+		szBuffer.append(gDLL->getText("TXT_KEY_EXPERT_QUEUE_RIGHT_CLICK_HINT_JOB", iQueued, GC.getProfessionInfo(eCitizenProfession).getTextKeyWide()));
+	}
+	else
+	{
+	szBuffer.append(gDLL->getText("TXT_KEY_EXPERT_QUEUE_RIGHT_CLICK_HINT", iQueued));
+	}
+}
+
+static bool doExpertQueueJobPopup(const CvWidgetDataStruct& widgetDataStruct)
+{
+	int iBuilding, iCityPlot;
+	ProfessionTypes eCitizenProfession;
+	const CvCity* pCity = getExpertQueueSpot(widgetDataStruct, iBuilding, iCityPlot, eCitizenProfession);
+	if (pCity == NULL)
+	{
+		return false;
+	}
+	CvPopupInfo* pInfo = new CvPopupInfo(BUTTONPOPUP_EXPERT_QUEUE_JOB, pCity->getID(), iBuilding, iCityPlot);
+	gDLL->getInterfaceIFace()->addPopup(pInfo, NO_PLAYER, true);
+	return true;
+}
+
+// WIDGET_EXPERT_QUEUE help. data1 = -1: the button/indicator (opens the screen).
+// data1 = entry ID, data2 = 1: the schools column of the Expert Queue screen.
+// data1 = unit type, data2 = 10 + city ID of the popup: the icon of an expert in the request popup: what the expert needs for active service,
+// and in which cities he can be trained if the school of the city of the popup cannot.
+static void parseExpertQueueHelp(const CvWidgetDataStruct& widgetDataStruct, CvWStringBuffer& szBuffer)
+{
+	const PlayerTypes ePlayer = GC.getGameINLINE().getActivePlayer();
+	if (ePlayer == NO_PLAYER)
+	{
+		return;
+	}
+	const CvPlayer& kPlayer = GET_PLAYER(ePlayer);
+
+	// data1 = unit ID, data2 = 2: marker in the city screen of a colonist on its way to the job (Auto-Assign)
+	if (widgetDataStruct.m_iData2 == 2)
+	{
+		const CvUnit* const pUnit = kPlayer.getUnit(widgetDataStruct.m_iData1);
+		if (pUnit != NULL)
+		{
+			szBuffer.append(gDLL->getText("TXT_KEY_ASSIGN_JOB_INCOMING", pUnit->getName().GetCString()));
+		}
+		return;
+	}
+
+	if (widgetDataStruct.m_iData2 >= 10 && widgetDataStruct.m_iData1 >= 0 && widgetDataStruct.m_iData1 < GC.getNumUnitInfos())
+	{
+		// name of the expert and the goods of the equipment of its profession (the amounts of the player, as in the help of a profession)
+		const UnitTypes eUnit = (UnitTypes)widgetDataStruct.m_iData1;
+		szBuffer.append(GC.getUnitInfo(eUnit).getDescription());
+		szBuffer.append(NEWLINE);
+		const ProfessionTypes eProfession = GC.getUnitInfo(eUnit).getDefaultProfession();
+		bool bEquipment = false;
+		if (eProfession != NO_PROFESSION)
+		{
+			szBuffer.append(gDLL->getText("TXT_KEY_EXPERT_QUEUE_EQUIPMENT_HEADER"));
+			for (YieldTypes eYield = FIRST_YIELD; eYield < NUM_YIELD_TYPES; ++eYield)
+			{
+				const int iYieldAmount = kPlayer.getYieldEquipmentAmount(eProfession, eYield);
+				if (iYieldAmount != 0)
+				{
+					szBuffer.append(NEWLINE);
+					szBuffer.append(gDLL->getText("TXT_KEY_UNIT_REQUIRES_YIELD_QUANTITY_STRING", iYieldAmount, GC.getYieldInfo(eYield).getChar(), GC.getYieldInfo(eYield).getDescription()));
+					bEquipment = true;
+				}
+			}
+		}
+		if (!bEquipment)
+		{
+			if (eProfession != NO_PROFESSION)
+			{
+				szBuffer.append(NEWLINE);
+			}
+			szBuffer.append(gDLL->getText("TXT_KEY_EXPERT_QUEUE_EQUIPMENT_NONE"));
+		}
+		// where the expert can be trained, if not in the city of the popup
+		const CvCity* pPopupCity = kPlayer.getCity(widgetDataStruct.m_iData2 - 10);
+		if (pPopupCity != NULL && !pPopupCity->canTeach(eUnit))
+		{
+			CvWString szCities;
+			int iLoop;
+			for (const CvCity* pLoopCity = kPlayer.firstCity(&iLoop); pLoopCity != NULL; pLoopCity = kPlayer.nextCity(&iLoop))
+			{
+				if (pLoopCity->canTeach(eUnit))
+				{
+					if (!szCities.empty())
+					{
+						szCities += L", ";
+					}
+					szCities += pLoopCity->getName();
+					// the rank this expert has in the ranking of that school (the entry of the popup city), if any
+					for (int i = 0; i < kPlayer.getExpertQueueSize(); ++i)
+					{
+						const CvPlayer::ExpertQueueEntry& kEntry = kPlayer.getExpertQueueEntry(i);
+						if (kEntry.iCityID == pPopupCity->getID() && kEntry.eUnit == eUnit && kEntry.iRank > 0 && kEntry.iRankCity == pLoopCity->getID())
+						{
+							szCities += L" ";
+							szCities += gDLL->getText("TXT_KEY_EXPERT_QUEUE_RANK_IN_BRACKETS", kEntry.iRank);
+							break;
+						}
+					}
+				}
+			}
+			szBuffer.append(NEWLINE);
+			if (szCities.empty())
+			{
+				szBuffer.append(gDLL->getText("TXT_KEY_EXPERT_QUEUE_TRAINED_NOWHERE"));
+			}
+			else
+			{
+				szBuffer.append(gDLL->getText("TXT_KEY_EXPERT_QUEUE_TRAINED_IN", szCities.GetCString()));
+			}
+		}
+		return;
+	}
+
+	if (widgetDataStruct.m_iData1 < 0)
+	{
+		szBuffer.append(gDLL->getText("TXT_KEY_EXPERT_QUEUE_BUTTON_HELP"));
+		const CvCity* pCity = gDLL->getInterfaceIFace()->getHeadSelectedCity();
+		if (pCity != NULL && pCity->getOwnerINLINE() == ePlayer)
+		{
+			const int iAll = kPlayer.countExpertQueueEntries(pCity->getID(), NO_PROFESSION, -1);
+			int iNoJob = 0;
+			for (int i = 0; i < kPlayer.getExpertQueueSize(); ++i)
+			{
+				const CvPlayer::ExpertQueueEntry& kEntry = kPlayer.getExpertQueueEntry(i);
+				if (kEntry.iCityID == pCity->getID() && kEntry.eProfession == NO_PROFESSION)
+				{
+					++iNoJob;
+				}
+			}
+			szBuffer.append(NEWLINE);
+			szBuffer.append(gDLL->getText("TXT_KEY_EXPERT_QUEUE_BUTTON_CITY", iAll, iNoJob, pCity->getNameKey()));
+		}
+		return;
+	}
+
+	if (widgetDataStruct.m_iData2 != 1)
+	{
+		return;
+	}
+	const int iIndex = kPlayer.getExpertQueueIndex(widgetDataStruct.m_iData1);
+	if (iIndex < 0)
+	{
+		return;
+	}
+	if (kPlayer.isExpertQueueEuropeEntry(iIndex))
+	{
+		return; // bought in Europe: no school trains it
+	}
+	const CvPlayer::ExpertQueueEntry& kEntry = kPlayer.getExpertQueueEntry(iIndex);
+	szBuffer.append(gDLL->getText("TXT_KEY_EXPERT_QUEUE_SCHOOLS_HELP", GC.getUnitInfo(kEntry.eUnit).getTextKeyWide()));
+	bool bAny = false;
+	int iLoop;
+	for (const CvCity* pSchool = kPlayer.firstCity(&iLoop); pSchool != NULL; pSchool = kPlayer.nextCity(&iLoop))
+	{
+		// (an entry that is bound to one school lists that one only)
+		const int iReason = pSchool->getExpertQueueSkipReason(kEntry.eUnit, kEntry.iCityID, NULL, false, kEntry.iSchoolCity);
+		if (iReason != CvCity::EXPERT_QUEUE_FITS && iReason != CvCity::EXPERT_QUEUE_NO_GOLD)
+		{
+			continue;
+		}
+		bAny = true;
+		CvWString szLine = CvWString::format(L"%s", pSchool->getName().GetCString());
+		if (kEntry.iCityID == pSchool->getID())
+		{
+			szLine += gDLL->getText("TXT_KEY_EXPERT_QUEUE_SCHOOL_HERE");
+		}
+		else if (kEntry.iCityID != -1 && pSchool->getExpertMaxTravelTurns() >= 0)
+		{
+			szLine += gDLL->getText("TXT_KEY_EXPERT_QUEUE_SCHOOL_TURNS", pSchool->getExpertTravelTurnsUI(kEntry.iCityID));
+		}
+		if (iReason == CvCity::EXPERT_QUEUE_NO_GOLD)
+		{
+			szLine += gDLL->getText("TXT_KEY_EXPERT_QUEUE_SCHOOL_NO_GOLD", pSchool->getSpecialistTuition(kEntry.eUnit));
+		}
+		szBuffer.append(NEWLINE);
+		szBuffer.append(CvWString::format(L"%c", GC.getSymbolID(BULLET_CHAR)));
+		szBuffer.append(szLine);
+	}
+	if (!bAny)
+	{
+		szBuffer.append(NEWLINE);
+		szBuffer.append(gDLL->getText("TXT_KEY_EXPERT_QUEUE_NO_SCHOOL"));
+	}
+}
+// expert queue - end
+
 
 class WidgetData
 {
@@ -151,10 +456,10 @@ public:
 		
 		if (bDisplayDetailed)
 		{
-			const int chancePerThousand = kKing.getTaxRaiseChance();
+			const int chancePerThousand = kKing.getTaxRaiseChance(kColony); // WTP: per colony (a shared king can have several)
 			szBuffer.append(gDLL->getText("TXT_KEY_TAX_BAR",
-				kKing.getFullYieldScore(), //apply the Global Ratio
-				kKing.getTaxThresold(), // get a comparable quantity
+				kColony.getFullYieldScore(), //apply the Global Ratio
+				kColony.getTaxThresold(), // get a comparable quantity
 				GC.getYieldInfo(YIELD_TRADE_GOODS).getChar(),
 				chancePerThousand / 10,	chancePerThousand % 10,
 				GLOBAL_DEFINE_TAX_RATE_RETAINED_FRACTION
@@ -225,7 +530,74 @@ void CvDLLWidgetData::freeInstance()
 	m_pInst = NULL;
 }
 
+// WTP: the last help text the game asked for (every widget of the interface), for the own tooltip window of the main interface (python)
+static CvWString g_szWtpWidgetHelp;
+static int g_iWtpWidgetHelpCount = 0;
+static int g_iWtpWidgetHelpType = 0;
+CvWString wtpGetWidgetHelpText() { return g_szWtpWidgetHelp; }
+int wtpGetWidgetHelpCount() { return g_iWtpWidgetHelpCount; }
+int wtpGetWidgetHelpType() { return g_iWtpWidgetHelpType; }
+// WTP: with the diplomacy screen open the game shows the help of the HUD elements itself, python cannot clear it there. While the own
+// tooltip is on (set from python) the DLL gives the game an empty text then; the text for python is kept. Not any more: the diplomacy
+// screen keeps the game tooltips (portrait, trade items), only the list of the popup of a colony is still handled below
+extern void wtpSetHideTransportStats(bool b);
+static bool g_bWtpHideGameHelp = false;
+static bool g_bWtpInternalHelp = false;
+void wtpSetHideGameHelp(bool b) { g_bWtpHideGameHelp = b; }
+void wtpSetInternalHelp(bool b) { g_bWtpInternalHelp = b; }
+// WTP: the import / export window in the city screen: the help of the pictures of the goods (WIDGET_HELP_YIELD) is shown by the own tooltip
+// only (python sets this while the window is open in the city screen), the game gets an empty text
+static bool g_bWtpHideYieldHelp = false;
+void wtpSetHideYieldHelp(bool b) { g_bWtpHideYieldHelp = b; }
+bool wtpIsDiplomacyUp() { return gDLL->isDiplomacy() || gDLL->isMPDiplomacyScreenUp(); }
+
+// WTP: is the cursor in the top bar of the city screen (the values of production, bells, crosses, books, culture, health, happiness, law, crime;
+// the bar is the upper 5 percent of the window, a little room below it for the labels)?
+static bool wtpCursorInCityTopBar()
+{
+	POINT pt;
+	RECT rc;
+	if (!GetCursorPos(&pt)) return false;
+	HWND hWnd = GetForegroundWindow();
+	if (hWnd == NULL || !ScreenToClient(hWnd, &pt) || !GetClientRect(hWnd, &rc)) return false;
+	return pt.y >= 0 && pt.y <= (rc.bottom - rc.top) * 7 / 100;
+}
+
 void CvDLLWidgetData::parseHelp(CvWStringBuffer &szBuffer, const CvWidgetDataStruct &widgetDataStruct)
+{
+	parseHelpInner(szBuffer, widgetDataStruct);
+	g_szWtpWidgetHelp = szBuffer.getCString();
+	g_iWtpWidgetHelpType = (int)widgetDataStruct.m_eWidgetType;
+	g_iWtpWidgetHelpCount++;
+	// WTP: the values of the top bar of the city screen open a list of all colonies with a click (python, CvMainInterface.openCityCompare): the game
+	// help of WIDGET_HELP_YIELD (bells, crosses, books, culture, health, happiness, unhappiness, law, crime), WIDGET_PRODUCTION_MOD_HELP (hammers), WIDGET_HELP_POPULATION (growth)
+	// gets the hint at its end (after the text for python was kept). The totals of happiness (4301 - 4303) and law (4401 - 4403) of WIDGET_GENERAL get
+	// their text from python (CvMainInterface.getWidgetHelp) after this: the hint is added there (TXT_KEY_WTP_TIP_CLICK_COMPARE_LINE)
+	if (!g_bWtpInternalHelp && gDLL->getInterfaceIFace()->isCityScreenUp()
+		&& (widgetDataStruct.m_eWidgetType == WIDGET_HELP_YIELD || widgetDataStruct.m_eWidgetType == WIDGET_PRODUCTION_MOD_HELP
+			|| widgetDataStruct.m_eWidgetType == WIDGET_HELP_POPULATION)
+		&& wtpCursorInCityTopBar())
+	{
+		szBuffer.append(NEWLINE);
+		szBuffer.append(gDLL->getText("TXT_KEY_WTP_TIP_CLICK_COMPARE"));
+	}
+	// (with a diplomacy screen open the game help stays as it is, in front of the dialog: the portrait, the items of the trade window; python
+	// only moves the help area of the game into view then, see CvMainInterface.setGameHelpArea)
+	if (g_bWtpHideYieldHelp && !g_bWtpInternalHelp && widgetDataStruct.m_eWidgetType == WIDGET_HELP_YIELD)
+	{
+		szBuffer.clear();
+	}
+	// WTP: the list of the game popup of a colony (what to build) and the choices of an event popup: the own tooltip of the main interface shows
+	// the help (beside the popup), the game gets an empty text. Not in the city screen: there the list is not covered by the popup and the game
+	// tooltip stays
+	else if (g_bWtpHideGameHelp && !g_bWtpInternalHelp && gDLL->getInterfaceIFace()->isPopupUp() && !gDLL->getInterfaceIFace()->isCityScreenUp()
+		&& (widgetDataStruct.m_eWidgetType == WIDGET_TRAIN || widgetDataStruct.m_eWidgetType == WIDGET_CONSTRUCT || widgetDataStruct.m_eWidgetType == WIDGET_CONVINCE || widgetDataStruct.m_eWidgetType == WIDGET_CHOOSE_EVENT))
+	{
+		szBuffer.clear();
+	}
+}
+
+void CvDLLWidgetData::parseHelpInner(CvWStringBuffer &szBuffer, const CvWidgetDataStruct &widgetDataStruct)
 {
 	CxDesyncMonitor StartAsyncExecution;
 
@@ -239,6 +611,14 @@ void CvDLLWidgetData::parseHelp(CvWStringBuffer &szBuffer, const CvWidgetDataStr
 
 	switch (widgetDataStruct.m_eWidgetType)
 	{
+	case WIDGET_GENERAL:
+		// WTP: the button of the production choice window in the city screen (CvMainInterface.py, data1 = PRODUCTION_CHOOSER_BUTTON_DATA)
+		if (widgetDataStruct.m_iData1 == 7790)
+		{
+			szBuffer.assign(gDLL->getText("TXT_KEY_WTP_PCHOOSER_BUTTON_HELP"));
+		}
+		break;
+
 	case WIDGET_PLOT_LIST:
 		parsePlotListHelp(widgetDataStruct, szBuffer);
 		break;
@@ -303,6 +683,7 @@ void CvDLLWidgetData::parseHelp(CvWStringBuffer &szBuffer, const CvWidgetDataStr
 
 	case WIDGET_CITIZEN:
 		parseCitizenHelp(widgetDataStruct, szBuffer);
+		appendExpertQueueHint(widgetDataStruct, szBuffer); // expert queue
 		break;
 
 	case WIDGET_CONTACT_CIV:
@@ -406,10 +787,12 @@ void CvDLLWidgetData::parseHelp(CvWStringBuffer &szBuffer, const CvWidgetDataStr
 		break;
 
 	case WIDGET_ASSIGN_CITIZEN_TO_PLOT:
+		appendExpertQueueHint(widgetDataStruct, szBuffer); // expert queue
 		break;
 
 	case WIDGET_CITY_PLOT_INFO:
 		parseCityPlotHelp(widgetDataStruct, szBuffer); // city plot mouse over help - inaiwae
+		appendExpertQueueHint(widgetDataStruct, szBuffer); // expert queue
 		break;
 
 	case WIDGET_ZOOM_CITY:
@@ -582,8 +965,15 @@ void CvDLLWidgetData::parseHelp(CvWStringBuffer &szBuffer, const CvWidgetDataStr
 	//Androrc Multiple Professions per Building
 	case WIDGET_ASSIGN_CITIZEN_TO_BUILDING:
 		parseSpecialBuildingHelp(widgetDataStruct, szBuffer);
+		appendExpertQueueHint(widgetDataStruct, szBuffer); // expert queue
 		break;
 	//Androrc End
+
+	// expert queue - start
+	case WIDGET_EXPERT_QUEUE:
+		parseExpertQueueHelp(widgetDataStruct, szBuffer);
+		break;
+	// expert queue - end
 
 	case WIDGET_MOVE_CARGO_TO_TRANSPORT:
 		parseCityYieldHelp(widgetDataStruct, szBuffer);
@@ -878,6 +1268,20 @@ bool CvDLLWidgetData::executeAction(const CvWidgetDataStruct &widgetDataStruct)
 		doTeacherList(widgetDataStruct);
 		break;
 	// Teacher List - end - Nightinggale
+
+	// expert queue - start
+	case WIDGET_EXPERT_QUEUE:
+		if (widgetDataStruct.m_iData1 < 0) // >= 0: a cell of the Expert Queue screen, handled in Python
+		{
+			// opens the screen right away on top of the city screen (like the Civilopedia), with the
+			// city screen's city preselected (-1 = none). A queued popup would wait until the city screen closes.
+			const CvCity* pHeadSelectedCity = gDLL->getInterfaceIFace()->getHeadSelectedCity();
+			CyArgsList argsList;
+			argsList.add(pHeadSelectedCity != NULL ? pHeadSelectedCity->getID() : -1);
+			gDLL->getPythonIFace()->callFunction(PYScreensModule, "showExpertQueueScreen", argsList.makeFunctionArgs());
+		}
+		break;
+	// expert queue - end
 	// R&R, Robert Surcouf, Custom House Popup-Screen START
 	case WIDGET_CUSTOM_HOUSE:
 		doCustomHouse(widgetDataStruct);
@@ -942,6 +1346,16 @@ bool CvDLLWidgetData::executeAltAction(const CvWidgetDataStruct &widgetDataStruc
 	case WIDGET_LEADERHEAD:
 		doContactCiv(widgetDataStruct);
 		break;
+
+	// expert queue - start
+	// right-click on a citizen or an empty slot in the city screen: request an expert for that job
+	case WIDGET_CITIZEN:
+	case WIDGET_ASSIGN_CITIZEN_TO_BUILDING:
+	case WIDGET_ASSIGN_CITIZEN_TO_PLOT:
+	case WIDGET_CITY_PLOT_INFO:
+		bHandled = doExpertQueueJobPopup(widgetDataStruct);
+		break;
+	// expert queue - end
 
 	default:
 		bHandled = false;
@@ -1023,6 +1437,139 @@ bool CvDLLWidgetData::executeDropOn(const CvWidgetDataStruct& destinationWidgetD
 }
 
 //	right clicking action
+// WTP: Shift + double click on a good in the harbour (Europe, Africa, Port Royal) or on a good of the city screen: the whole hold of the ship is filled with this good,
+// as far as the city has it / the gold of the player is enough. The ship is the selected one of the city screen, in a harbour the first one in port with a free
+// place. One order per free cargo slot (an order loads at most one slot): every order is carried out by the game with the state at that moment, so there is no harm
+// in sending too many, and the orders are the same as for a single load (multiplayer safe).
+static bool wtpFillShipWithYield(const CvWidgetDataStruct& widgetDataStruct)
+{
+	if (!gDLL->shiftKey())
+	{
+		return false;
+	}
+	const YieldTypes eYield = (YieldTypes)widgetDataStruct.m_iData1;
+	if (eYield < FIRST_YIELD || eYield >= NUM_YIELD_TYPES)
+	{
+		return false;
+	}
+	const PlayerTypes ePlayer = GC.getGameINLINE().getActivePlayer();
+	CvPlayer& kPlayer = GET_PLAYER(ePlayer);
+	const bool bCityScreen = (widgetDataStruct.m_eWidgetType == WIDGET_MOVE_CARGO_TO_TRANSPORT && gDLL->getInterfaceIFace()->isCityScreenUp());
+
+	CvUnit* pShip = NULL;
+	UnitTravelStates eState = UNIT_TRAVEL_STATE_IN_EUROPE;
+	PlayerActionTypes eAction = PLAYER_ACTION_BUY_YIELD_UNIT;
+	if (widgetDataStruct.m_eWidgetType == WIDGET_MOVE_CARGO_TO_TRANSPORT_AFRICA)
+	{
+		eState = UNIT_TRAVEL_STATE_IN_AFRICA;
+		eAction = PLAYER_ACTION_BUY_YIELD_UNIT_AFRICA;
+	}
+	else if (widgetDataStruct.m_eWidgetType == WIDGET_MOVE_CARGO_TO_TRANSPORT_PORT_ROYAL)
+	{
+		eState = UNIT_TRAVEL_STATE_IN_PORT_ROYAL;
+		eAction = PLAYER_ACTION_BUY_YIELD_UNIT_PORT_ROYAL;
+	}
+
+	if (bCityScreen)
+	{
+		CvCity* pCity = gDLL->getInterfaceIFace()->getHeadSelectedCity();
+		if (pCity == NULL || pCity->getOwnerINLINE() != ePlayer)
+		{
+			return false;
+		}
+		CvUnit* pSelected = gDLL->getInterfaceIFace()->getHeadSelectedUnit();
+		if (pSelected != NULL && pSelected->getOwnerINLINE() == ePlayer && pSelected->plot() == pCity->plot() && pSelected->cargoSpace() > 0 && !pSelected->isCargo())
+		{
+			pShip = pSelected;
+		}
+		else
+		{
+			// (no ship selected: the first one in the city with a free place)
+			CLLNode<IDInfo>* pNode = pCity->plot()->headUnitNode();
+			while (pNode != NULL && pShip == NULL)
+			{
+				CvUnit* pLoop = ::getUnit(pNode->m_data);
+				pNode = pCity->plot()->nextUnitNode(pNode);
+				if (pLoop != NULL && pLoop->getOwnerINLINE() == ePlayer && !pLoop->isCargo() && pLoop->cargoSpace() > 0 && !pLoop->isFull())
+				{
+					pShip = pLoop;
+				}
+			}
+		}
+	}
+	else
+	{
+		int iLoop;
+		for (CvUnit* pLoop = kPlayer.firstUnit(&iLoop); pLoop != NULL && pShip == NULL; pLoop = kPlayer.nextUnit(&iLoop))
+		{
+			if (!pLoop->isCargo() && !pLoop->isDelayedDeath() && pLoop->getUnitTravelState() == eState && pLoop->getDomainType() == DOMAIN_SEA
+				&& pLoop->cargoSpace() > 0 && !pLoop->isFull())
+			{
+				pShip = pLoop;
+			}
+		}
+	}
+	if (pShip == NULL)
+	{
+		return true; // (handled: nothing to fill)
+	}
+
+	const int iFreeSlots = pShip->cargoSpace() - pShip->getCargo();
+	const int iSlotCapacity = GC.getGameINLINE().getCargoYieldCapacity();
+	if (iFreeSlots <= 0 || iSlotCapacity <= 0 || pShip->getLoadYieldAmount(eYield) <= 0)
+	{
+		return true;
+	}
+
+	if (bCityScreen)
+	{
+		CvCity* pCity = gDLL->getInterfaceIFace()->getHeadSelectedCity();
+		int iStored = pCity->getYieldStored(eYield);
+		for (int i = 0; i < iFreeSlots && iStored > 0; ++i)
+		{
+			gDLL->sendDoCommand(pShip->getID(), COMMAND_LOAD_YIELD, eYield, -1, false);
+			iStored -= iSlotCapacity;
+		}
+		return true;
+	}
+
+	// harbour: the goods are bought; the amount of every slot from the gold that is left (at the price of now)
+	if (kPlayer.getParent() == NO_PLAYER)
+	{
+		return true;
+	}
+	const CvPlayer& kEurope = GET_PLAYER(kPlayer.getParent());
+	int iPrice = 0;
+	if (eAction == PLAYER_ACTION_BUY_YIELD_UNIT_AFRICA)
+	{
+		iPrice = kEurope.getYieldAfricaSellPrice(eYield);
+	}
+	else if (eAction == PLAYER_ACTION_BUY_YIELD_UNIT_PORT_ROYAL)
+	{
+		iPrice = kEurope.getYieldPortRoyalSellPrice(eYield);
+	}
+	else
+	{
+		iPrice = kEurope.getYieldSellPrice(eYield);
+	}
+	if (iPrice <= 0)
+	{
+		return true;
+	}
+	int iGold = kPlayer.getGold();
+	for (int i = 0; i < iFreeSlots; ++i)
+	{
+		const int iAmount = std::min(iSlotCapacity, iGold / iPrice);
+		if (iAmount <= 0)
+		{
+			break;
+		}
+		gDLL->sendPlayerAction(ePlayer, eAction, eYield, iAmount, pShip->getID());
+		iGold -= iAmount * iPrice;
+	}
+	return true;
+}
+
 bool CvDLLWidgetData::executeDoubleClick(const CvWidgetDataStruct& widgetDataStruct)
 {
 	CxDesyncMonitor StartAsyncExecution;
@@ -1068,6 +1615,13 @@ bool CvDLLWidgetData::executeDoubleClick(const CvWidgetDataStruct& widgetDataStr
 
 	case WIDGET_DOCK:
 		doDoubleClickDock(widgetDataStruct);
+		break;
+
+	// WTP: Shift + double click on a good: the hold of the ship is filled with it
+	case WIDGET_MOVE_CARGO_TO_TRANSPORT:
+	case WIDGET_MOVE_CARGO_TO_TRANSPORT_AFRICA:
+	case WIDGET_MOVE_CARGO_TO_TRANSPORT_PORT_ROYAL:
+		bHandled = wtpFillShipWithYield(widgetDataStruct);
 		break;
 
 	/*** TRIANGLETRADE 10/28/08 by DPII ***/
@@ -1214,7 +1768,8 @@ void CvDLLWidgetData::doTrain(const CvWidgetDataStruct &widgetDataStruct)
 
 	if (widgetDataStruct.m_iData2 != FFreeList::INVALID_INDEX)
 	{
-		gDLL->sendPushOrder(widgetDataStruct.m_iData2, ORDER_TRAIN, eUnit, false, false, false);
+		// WTP: Alt + click repeats the unit (as in the city screen), also in the production popup and the production list window at the start of the turn
+		gDLL->sendPushOrder(widgetDataStruct.m_iData2, ORDER_TRAIN, eUnit, gDLL->altKey(), false, false);
 	}
 	else
 	{
@@ -1229,7 +1784,8 @@ void CvDLLWidgetData::doConstruct(const CvWidgetDataStruct &widgetDataStruct)
 
 	if (widgetDataStruct.m_iData2 != FFreeList::INVALID_INDEX)
 	{
-		gDLL->sendPushOrder(widgetDataStruct.m_iData2, ORDER_CONSTRUCT, eBuilding, false, false, false);
+		// WTP: (the building upgrade panel of the city screen) like a ctrl click on the construction list: put the building on top of the queue, the current project stays in the queue
+		gDLL->sendPushOrder(widgetDataStruct.m_iData2, ORDER_CONSTRUCT, eBuilding, false, false, true);
 	}
 	else
 	{
@@ -1266,7 +1822,7 @@ void CvDLLWidgetData::doPlayerHurry(const CvWidgetDataStruct &widgetDataStruct)
 
 void CvDLLWidgetData::doAction(const CvWidgetDataStruct &widgetDataStruct)
 {
-	GC.getGameINLINE().handleAction(widgetDataStruct.m_iData1);
+	GC.getGameINLINE().handleActionEx(widgetDataStruct.m_iData1, true);
 }
 
 void CvDLLWidgetData::doContactCiv(const CvWidgetDataStruct &widgetDataStruct)
@@ -1873,6 +2429,110 @@ void CvDLLWidgetData::parsePlayerHurryHelp(const CvWidgetDataStruct &widgetDataS
 	}
 }
 
+
+// WTP: the tooltip of the HUD button of a harbour (0 Europe, 1 Africa, 2 Port Royal) lists the ships of the active player on the way to it (turns left, number of ships and
+// what their cargo is worth there, as the profit functions say: boycotted goods count 0) and the ships on the way back (turns left, number of ships). Ships that arrive in
+// the same number of turns are one line. The ships are off the map: their goods are found over all units of the player (only when the tooltip is shown).
+static void wtpAppendHarbourShips(CvWStringBuffer& szBuffer, int iHarbour)
+{
+	if (GC.getGameINLINE().getActivePlayer() == NO_PLAYER)
+	{
+		return;
+	}
+	const UnitTravelStates aeTo[3] = {UNIT_TRAVEL_STATE_TO_EUROPE, UNIT_TRAVEL_STATE_TO_AFRICA, UNIT_TRAVEL_STATE_TO_PORT_ROYAL};
+	const UnitTravelStates aeFrom[3] = {UNIT_TRAVEL_STATE_FROM_EUROPE, UNIT_TRAVEL_STATE_FROM_AFRICA, UNIT_TRAVEL_STATE_FROM_PORT_ROYAL};
+	CvPlayer& kPlayer = GET_PLAYER(GC.getGameINLINE().getActivePlayer());
+
+	std::map<int, std::pair<int, int> > mapTo; // turns left -> (ships, value of the cargo)
+	std::map<int, int> mapBack; // turns left -> ships
+	std::map<int, int> mapShipTurns; // id of a ship on the way there -> its turns left (to find its cargo)
+	std::map<int, std::vector<int> > mapOnBoard; // id of a ship on the way there -> the goods on board
+	std::map<int, int> mapTreasure; // id of a ship on the way to Europe -> the gold of the treasures on board (user 2026-12-21: counts as goods do, minus the tax)
+	int iLoop;
+	for (CvUnit* pShip = kPlayer.firstUnit(&iLoop); pShip != NULL; pShip = kPlayer.nextUnit(&iLoop))
+	{
+		if (pShip->getDomainType() != DOMAIN_SEA)
+		{
+			continue;
+		}
+		if (pShip->getUnitTravelState() == aeTo[iHarbour])
+		{
+			mapShipTurns[pShip->getID()] = pShip->getUnitTravelTimer();
+			mapTo[pShip->getUnitTravelTimer()].first++;
+		}
+		else if (pShip->getUnitTravelState() == aeFrom[iHarbour])
+		{
+			mapBack[pShip->getUnitTravelTimer()]++;
+		}
+	}
+	if (mapTo.empty() && mapBack.empty())
+	{
+		return;
+	}
+	if (!mapShipTurns.empty())
+	{
+		for (CvUnit* pCargo = kPlayer.firstUnit(&iLoop); pCargo != NULL; pCargo = kPlayer.nextUnit(&iLoop))
+		{
+			if (pCargo->getYieldStored() <= 0 || pCargo->getTransportUnit() == NULL)
+			{
+				continue;
+			}
+			const int iShipId = pCargo->getTransportUnit()->getID();
+			if (mapShipTurns.find(iShipId) == mapShipTurns.end())
+			{
+				continue;
+			}
+			if (pCargo->getYield() == NO_YIELD)
+			{
+				// a treasure (only Europe buys them): what the treasury gets is its gold less the tax (as in CvPlayer::sellYieldUnitToEurope)
+				if (iHarbour == 0 && pCargo->getUnitInfo().isTreasure())
+				{
+					mapTreasure[iShipId] += pCargo->getYieldStored() - (pCargo->getYieldStored() * kPlayer.getTaxRate()) / 100;
+				}
+				continue;
+			}
+			std::vector<int>& aiOnBoard = mapOnBoard[iShipId];
+			aiOnBoard.resize(NUM_YIELD_TYPES, 0);
+			aiOnBoard[pCargo->getYield()] += pCargo->getYieldStored();
+		}
+		for (std::map<int, std::vector<int> >::const_iterator it = mapOnBoard.begin(); it != mapOnBoard.end(); ++it)
+		{
+			int iValue = 0;
+			for (YieldTypes eYield = FIRST_YIELD; eYield < NUM_YIELD_TYPES; ++eYield)
+			{
+				if (it->second[eYield] > 0)
+				{
+					iValue += (iHarbour == 0) ? kPlayer.getSellToEuropeProfit(eYield, it->second[eYield]) : (iHarbour == 1) ? kPlayer.getSellToAfricaProfit(eYield, it->second[eYield]) : kPlayer.getSellToPortRoyalProfit(eYield, it->second[eYield]);
+				}
+			}
+			mapTo[mapShipTurns[it->first]].second += iValue;
+		}
+		for (std::map<int, int>::const_iterator itT = mapTreasure.begin(); itT != mapTreasure.end(); ++itT)
+		{
+			mapTo[mapShipTurns[itT->first]].second += itT->second;
+		}
+	}
+	if (!mapTo.empty())
+	{
+		szBuffer.append(NEWLINE);
+		szBuffer.append(gDLL->getText("TXT_KEY_WTP_HUD_SHIPS_TO"));
+		for (std::map<int, std::pair<int, int> >::const_iterator it = mapTo.begin(); it != mapTo.end(); ++it)
+		{
+			szBuffer.append(NEWLINE);
+			szBuffer.append(gDLL->getText("TXT_KEY_WTP_HUD_SHIPS_LINE_TO", it->first, it->second.first, it->second.second));
+		}
+	}
+	if (!mapBack.empty())
+	{
+		szBuffer.append(NEWLINE);
+		szBuffer.append(gDLL->getText("TXT_KEY_WTP_HUD_SHIPS_BACK"));
+		for (std::map<int, int>::const_iterator it = mapBack.begin(); it != mapBack.end(); ++it)
+		{
+			szBuffer.append(NEWLINE);
+			szBuffer.append(gDLL->getText("TXT_KEY_WTP_HUD_SHIPS_LINE_BACK", it->first, it->second));
+		}
+	}
+}
 
 void CvDLLWidgetData::parseActionHelp(const CvWidgetDataStruct &widgetDataStruct, CvWStringBuffer &szBuffer)
 {
@@ -2696,6 +3356,70 @@ void CvDLLWidgetData::parseActionHelp(const CvWidgetDataStruct &widgetDataStruct
 				szBuffer.append(CvWString::format(L"%s%s", NEWLINE, GC.getAutomateInfo(GC.getActionInfo(widgetDataStruct.m_iData1).getAutomateType()).getHelp()).c_str());
 			}
 		}
+
+		// WTP: the buttons for the harbours (Europe, Africa, Port Royal) of a loaded sea transport also show what the goods on board are worth there.
+		// The HUD buttons are automate actions (AUTOMATE_SAIL_TO_*), the plain sail commands are handled as well. The profit functions return 0 for
+		// goods that cannot be traded there (boycotted ones), so they are not counted, as in the tooltip of the ship.
+		{
+			const CommandTypes eHarbourCommand = GC.getActionInfo(widgetDataStruct.m_iData1).getCommandType();
+			const AutomateTypes eHarbourAutomate = GC.getActionInfo(widgetDataStruct.m_iData1).getAutomateType();
+			int iHarbour = -1; // 0 Europe, 1 Africa, 2 Port Royal
+			if (eHarbourCommand == COMMAND_SAIL_TO_EUROPE || eHarbourAutomate == AUTOMATE_SAIL_TO_EUROPE)
+			{
+				iHarbour = 0;
+			}
+			else if (eHarbourCommand == COMMAND_SAIL_TO_AFRICA || eHarbourAutomate == AUTOMATE_SAIL_TO_AFRICA)
+			{
+				iHarbour = 1;
+			}
+			else if (eHarbourCommand == COMMAND_SAIL_TO_PORT_ROYAL || eHarbourAutomate == AUTOMATE_SAIL_TO_PORT_ROYAL)
+			{
+				iHarbour = 2;
+			}
+			if (iHarbour >= 0 && pHeadSelectedUnit->getDomainType() == DOMAIN_SEA && pHeadSelectedUnit->getCargo() > 0 && pHeadSelectedUnit->plot() != NULL)
+			{
+				const CvPlayer& kCargoOwner = GET_PLAYER(pHeadSelectedUnit->getOwnerINLINE());
+				std::vector<int> aiOnBoard(NUM_YIELD_TYPES, 0);
+				bool bAnyGoods = false;
+				CLLNode<IDInfo>* pCargoNode = pHeadSelectedUnit->plot()->headUnitNode();
+				while (pCargoNode != NULL)
+				{
+					const CvUnit* pLoopCargo = ::getUnit(pCargoNode->m_data);
+					pCargoNode = pHeadSelectedUnit->plot()->nextUnitNode(pCargoNode);
+					if (pLoopCargo != NULL && pLoopCargo->getTransportUnit() == pHeadSelectedUnit && pLoopCargo->getYield() != NO_YIELD && pLoopCargo->getYieldStored() > 0)
+					{
+						aiOnBoard[pLoopCargo->getYield()] += pLoopCargo->getYieldStored();
+						bAnyGoods = true;
+					}
+				}
+				if (bAnyGoods)
+				{
+					int iCargoValue = 0;
+					for (YieldTypes eOnBoard = FIRST_YIELD; eOnBoard < NUM_YIELD_TYPES; ++eOnBoard)
+					{
+						if (aiOnBoard[eOnBoard] > 0)
+						{
+							if (iHarbour == 0)
+							{
+								iCargoValue += kCargoOwner.getSellToEuropeProfit(eOnBoard, aiOnBoard[eOnBoard]);
+							}
+							else if (iHarbour == 1)
+							{
+								iCargoValue += kCargoOwner.getSellToAfricaProfit(eOnBoard, aiOnBoard[eOnBoard]);
+							}
+							else
+							{
+								iCargoValue += kCargoOwner.getSellToPortRoyalProfit(eOnBoard, aiOnBoard[eOnBoard]);
+							}
+						}
+					}
+					szBuffer.append(NEWLINE);
+					// the label in yellow (the text without the value), the value with the gold symbol in green
+					szBuffer.append(CvWString::format(SETCOLR L"%s" ENDCOLR, TEXT_COLOR("COLOR_HIGHLIGHT_TEXT"), gDLL->getText("TXT_KEY_WTP_CARGO_VALUE_HELP", L"").GetCString()));
+					szBuffer.append(CvWString::format(SETCOLR L"%d%c" ENDCOLR, TEXT_COLOR("COLOR_POSITIVE_TEXT"), iCargoValue, GC.getSymbolID(GOLD_CHAR)));
+				}
+			}
+		}
 	}
 
 	if (GC.getActionInfo(widgetDataStruct.m_iData1).getControlType() != NO_CONTROL)
@@ -2703,6 +3427,22 @@ void CvDLLWidgetData::parseActionHelp(const CvWidgetDataStruct &widgetDataStruct
 		if (!isEmpty(GC.getControlInfo((GC.getActionInfo(widgetDataStruct.m_iData1).getControlType())).getHelp()))
 		{
 			szBuffer.append(CvWString::format(L"%s%s", NEWLINE, GC.getControlInfo(GC.getActionInfo(widgetDataStruct.m_iData1).getControlType()).getHelp()).c_str());
+		}
+		// WTP: the buttons of Europe and Africa in the HUD also show the current and the maximum tax rate
+		const ControlTypes eControl = (ControlTypes)GC.getActionInfo(widgetDataStruct.m_iData1).getControlType();
+		if ((eControl == CONTROL_EUROPE_SCREEN || eControl == CONTROL_AFRICA_SCREEN) && GC.getGameINLINE().getActivePlayer() != NO_PLAYER)
+		{
+			const CvPlayer& kTaxPlayer = GET_PLAYER(GC.getGameINLINE().getActivePlayer());
+			szBuffer.append(NEWLINE);
+			szBuffer.append(gDLL->getText("TXT_KEY_MISC_TAX_RATE", kTaxPlayer.getTaxRate(), kTaxPlayer.NBMOD_GetMaxTaxRate()));
+			wtpAppendHarbourShips(szBuffer, eControl == CONTROL_EUROPE_SCREEN ? 0 : 1); // the ships on the way there and back
+		}
+		// WTP: the button of Port Royal shows the port tax that is deducted from every sale there (no tax rate of the king)
+		else if (eControl == CONTROL_PORT_ROYAL_SCREEN)
+		{
+			szBuffer.append(NEWLINE);
+			szBuffer.append(gDLL->getText("TXT_KEY_WTP_PORT_ROYAL_TAX_RATE", GC.getDefineINT("PORT_ROYAL_PORT_TAX")));
+			wtpAppendHarbourShips(szBuffer, 2);
 		}
 	}
 
@@ -2927,9 +3667,15 @@ void CvDLLWidgetData::parseContactCivHelp(const CvWidgetDataStruct &widgetDataSt
 
 void CvDLLWidgetData::parseAutomateCitizensHelp(const CvWidgetDataStruct &widgetDataStruct, CvWStringBuffer &szBuffer)
 {
+	// WTP (user 2026-12-19): the button of the automation is a switch with an undo (see CvCity::setAllCitizensAutomated)
+	const CvCity* const pHeadSelectedCity = gDLL->getInterfaceIFace()->getHeadSelectedCity();
 	if (widgetDataStruct.m_iData1 == 0)
 	{
 		szBuffer.assign(gDLL->getText("TXT_KEY_MISC_OFF_CITIZEN_AUTO"));
+	}
+	else if (pHeadSelectedCity != NULL && pHeadSelectedCity->isCitizenAutomation())
+	{
+		szBuffer.assign(gDLL->getText(pHeadSelectedCity->hasCitizenUndo() ? "TXT_KEY_WTP_CITIZEN_AUTO_UNDO" : "TXT_KEY_MISC_OFF_CITIZEN_AUTO"));
 	}
 	else
 	{
@@ -3446,7 +4192,10 @@ void CvDLLWidgetData::parseShipCargoUnitHelp(const CvWidgetDataStruct &widgetDat
 	CvUnit* pUnit = pPlayer.getUnit(widgetDataStruct.m_iData1);
 	if (pUnit != NULL)
 	{
+		// (the harbour screens show this text as it is: no statistics of a transport in it, see g_bWtpHideTransportStats)
+		wtpSetHideTransportStats(true);
 		GAMETEXT.setUnitHelp(szBuffer, pUnit, false, true);
+		wtpSetHideTransportStats(false);
 	}
 }
 
@@ -3550,7 +4299,69 @@ void CvDLLWidgetData::parseCityYieldHelp(const CvWidgetDataStruct &widgetDataStr
 
 	if (NULL != pCity)
 	{
-		GAMETEXT.setYieldHelp(szBuffer, *pCity, eYield);
+		if (widgetDataStruct.m_eWidgetType == WIDGET_MOVE_CARGO_TO_TRANSPORT && !g_bWtpInternalHelp && eYield >= FIRST_YIELD && eYield < NUM_YIELD_TYPES)
+		{
+			// WTP: the goods bar of the city screen: directly under the name of the good (the first lines): the amount of the good in all own colonies and
+			// in the cargo of the own units (in circulation), and the net surplus of all colonies
+			CvWStringBuffer szYieldHelp;
+			GAMETEXT.setYieldHelp(szYieldHelp, *pCity, eYield);
+			CvWString szAll = szYieldHelp.getCString();
+			int iNet = 0;
+			int iStock = 0; // in the warehouses of all colonies
+			int iCargo = 0; // in the cargo of the units (ships, wagons, units that carry the good)
+			int iLoopCity;
+			for (CvCity* pLoopCity = kPlayer.firstCity(&iLoopCity); pLoopCity != NULL; pLoopCity = kPlayer.nextCity(&iLoopCity))
+			{
+				iStock += pLoopCity->getYieldStored(eYield);
+				int iShare = pLoopCity->calculateNetYield(eYield);
+				if (eYield != YIELD_FOOD)
+				{
+					// (the planned use counts fully, also the part that is not used up because another raw material is missing)
+					iShare -= std::max(0, pLoopCity->getRawYieldConsumed(eYield) - pLoopCity->calculateActualYieldConsumed(eYield));
+				}
+				iNet += iShare;
+			}
+			CvWString szNum;
+			if (iNet > 0)
+			{
+				szNum = CvWString::format(SETCOLR L"+%d" ENDCOLR, TEXT_COLOR("COLOR_POSITIVE_TEXT"), iNet);
+			}
+			else if (iNet < 0)
+			{
+				szNum = CvWString::format(SETCOLR L"%d" ENDCOLR, TEXT_COLOR("COLOR_NEGATIVE_TEXT"), iNet);
+			}
+			else
+			{
+				szNum = L"0";
+			}
+			int iLoopUnit;
+			for (CvUnit* pLoopUnit = kPlayer.firstUnit(&iLoopUnit); pLoopUnit != NULL; pLoopUnit = kPlayer.nextUnit(&iLoopUnit))
+			{
+				if (pLoopUnit->getYield() == eYield && !pLoopUnit->getUnitInfo().isTreasure())
+				{
+					iCargo += pLoopUnit->getYieldStored();
+				}
+			}
+			CvWString szLine = gDLL->getText("TXT_KEY_WTP_TIP_TRADERS_NET_ALL", szNum.GetCString());
+			szLine += CvWString::format(L" %c", GC.getYieldInfo(eYield).getChar());
+			CvWString szTotal = gDLL->getText("TXT_KEY_WTP_TIP_TOTAL_ALL", iStock + iCargo, iCargo);
+			szTotal += CvWString::format(L" %c", GC.getYieldInfo(eYield).getChar());
+			szLine = szTotal + L"\n" + szLine;
+			size_t iPos = szAll.find(L'\n');
+			if (iPos == CvWString::npos)
+			{
+				szAll += L"\n" + szLine;
+			}
+			else
+			{
+				szAll.insert(iPos, L"\n" + szLine);
+			}
+			szBuffer.append(szAll.c_str());
+		}
+		else
+		{
+			GAMETEXT.setYieldHelp(szBuffer, *pCity, eYield);
+		}
 	}
 	else
 	{
@@ -3570,6 +4381,15 @@ void CvDLLWidgetData::parseCityYieldHelp(const CvWidgetDataStruct &widgetDataStr
 				szBuffer.append(gDLL->getText("TXT_KEY_YIELD_NEEDED_FOR_PROFESSION", iNumRequired, GC.getProfessionInfo(eProfession).getTextKeyWide()));
 			}
 		}
+	}
+
+	// WTP: the goods bar of the city screen: a right click on the good opens the import / export window on it (python: CvMainInterface.openTradeWindowForYield);
+	// the line is only for the tooltip of the bar itself (not for the texts the mod makes internally) and for an own city
+	if (pCity != NULL && widgetDataStruct.m_eWidgetType == WIDGET_MOVE_CARGO_TO_TRANSPORT && !g_bWtpInternalHelp
+		&& pCity->getOwnerINLINE() == eActivePlayer && gDLL->getInterfaceIFace()->isCityScreenUp())
+	{
+		szBuffer.append(NEWLINE);
+		szBuffer.append(gDLL->getText("TXT_KEY_WTP_TIP_GOODS_BAR_RCLICK"));
 	}
 }
 
@@ -3863,6 +4683,17 @@ void CvDLLWidgetData::parseReceiveMoveCargoToTransportHelp(const CvWidgetDataStr
 	CvUnit* pUnit = GET_PLAYER(GC.getGameINLINE().getActivePlayer()).getUnit(widgetDataStruct.m_iData1);
 	if (pUnit != NULL)
 	{
+		// WTP: the automation symbol of a transport in the city screen (data2 = 794, CvMainInterface.STOP_AUTOMATION_MARK): a click stops the automation
+		if (widgetDataStruct.m_iData2 == 794 && pUnit->isAutomated())
+		{
+			szBuffer.append(gDLL->getText("TXT_KEY_WTP_TIP_STOP_AUTOMATION", pUnit->getName().GetCString()));
+			if (pUnit->getGroup()->getAutomateType() == AUTOMATE_TRANSPORT_ROUTES)
+			{
+				szBuffer.append(NEWLINE);
+				szBuffer.append(gDLL->getText("TXT_KEY_WTP_TIP_STOP_AUTOMATION_ROUTES"));
+			}
+			return;
+		}
 		GAMETEXT.setUnitHelp(szBuffer, pUnit, false, false);
 	}
 }

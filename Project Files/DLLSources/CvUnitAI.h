@@ -38,6 +38,7 @@ public:
 	void AI_init(int iBirthmark);
 	void AI_uninit();
 	void AI_reset();
+	bool AI_isRoadUpgrader() const; // WTP: public, CvUnit::canBuild asks for it
 
 	bool AI_update();
 	bool AI_europeUpdate();
@@ -52,7 +53,7 @@ public:
 
 	int AI_attackOdds(const CvPlot* pPlot, bool bPotentialEnemy) const;
 
-	bool AI_bestCityBuild(CvCity* pCity, CvPlot** ppBestPlot = NULL, BuildTypes* peBestBuild = NULL, CvPlot* pIgnorePlot = NULL, CvUnit* pUnit = NULL);
+	bool AI_bestCityBuild(CvCity* pCity, CvPlot** ppBestPlot = NULL, BuildTypes* peBestBuild = NULL, CvPlot* pIgnorePlot = NULL, CvUnit* pUnit = NULL, bool bAsync = false);
 
 	bool AI_isCityAIType() const;
 
@@ -144,8 +145,12 @@ public:
 	int AI_travelShipApproach(const CvUnit& kShip, const CvPlot& kPickup) const;
 	void AI_travelChooseShip();
 	void AI_travelBoardMessage(const CvUnit& kShip);
+	bool AI_travelBoard(CvUnit& kShip);
 	bool AI_travelPlan(const CvPlot& kTarget, CvPlot*& pPickup, CvPlot*& pDrop, int& iShipID, int& iTurns);
 	int AI_getTravelShipID() const { return m_iTravelShipID; }
+	bool AI_travelWalkReplanDue() const; // WTP (user 2026-12-22): a long way on foot is planned again from time to time (a ship may save time by now)
+	int AI_travelShipEta() const; // WTP: the turns until the ship of its plan is at the pickup place (0: there), -1: no ship or no sea way
+	int AI_getTravelNoWay(int& iDetail) const; // WTP: -1 or, when the last plan found no way: automated transports * 10000 + ports * 100 + landing plots; iDetail: transports with room that reach a port * 100 + transports with a sea way to a landing plot (not saved)
 
 	// WTP: pioneer plan: a human player's pioneer builds the improvements the player marked (AUTOMATE_PIONEER_PLAN)
 	bool AI_doPioneerPlan();
@@ -156,6 +161,7 @@ public:
 	void AI_doPrivateBuild();
 	// WTP: patrol of a human player's military unit or warship (AUTOMATE_PATROL) around the plot where it was switched on
 	void AI_setPatrolCenter(const CvPlot* pPlot);
+	int AI_getPatrolCenter() const { return m_iPatrolCenter; } // (plot number, -1: none; for the Large Logistics Manager)
 	bool AI_doPatrol();
 	bool AI_isPatrolTarget(const CvUnit& kTarget, const CvPlot& kPlot) const;
 	// WTP: treasure automation of a human player: a treasure (AUTOMATE_TREASURE) moves like the AI's treasures, a galleon or
@@ -312,6 +318,7 @@ protected:
 	bool AI_sailToEurope(bool bMove = true);
 	CvPlot* AI_europeTreasureTarget(CvPlot*& pArrival, bool& bFar);
 	bool AI_treasureTransportMove(); // WTP: fetching treasures and taking them to Europe (AI transports, human treasure ships)
+	void AI_mergeAndLoadTreasures(); // WTP: in an own colony: merge the treasures there with those aboard and load them
 	bool AI_sailToAfrica(bool bMove = true); /*** TRIANGLETRADE 10/28/08 by DPII ***/
 	bool AI_sailToPortRoyal(bool bMove = true); // R&R, ray, Port Royal
 
@@ -350,6 +357,7 @@ protected:
 
 	bool AI_learn(int iRange = 8);
 	bool AI_routeCityNear(int iMaxDistance);
+	bool AI_upgradeRouteCities(int iMaxDistance); // WTP
 	bool AI_wfImproveStages(); // WTP
 	void AI_logPioneer(const char* szReason); // WTP
 	void AI_logStack(const char* szReason); // WTP
@@ -367,7 +375,7 @@ protected:
 
 	bool AI_betterJob();
 	bool AI_upgradeProfession();
-	bool AI_changeUnitAIType(int iMinMultiplier = 0);
+	bool AI_changeUnitAIType(int iMinMultiplier = 0, int iFallbackMinMultiplier = -1);
 
 	bool AI_advance(bool bAttack);
 	bool AI_loiter(int iMinDistance, int iMaxDistance, bool bAttack);
@@ -493,6 +501,8 @@ protected:
 	int AI_nativeMusketMinPrice(int iAmount) const;
 	int AI_nativeTradeMusketsAboard() const;
 	int AI_nativeTradeCargoCount(bool bGoods, bool* pbMuskets) const;
+	int AI_nativeTradeBoycottedCount() const; // goods aboard the king does not buy (boycott): they cannot be sold in Europe
+	void AI_unloadBoycottedGoods(); // puts them ashore in the colony the ship is in
 	void AI_nativeTradeShipMove();
 	void AI_explorerShipMove();
 	bool AI_nativeTradeEurope();
@@ -523,6 +533,15 @@ protected:
 	bool AI_retreatToCity(bool bPrimary = false, int iMaxPath = MAX_INT, bool bAvoidDanger = false);
 	
 	bool AI_retreatFromDanger();	// TAC - AI Improved Naval AI - koma13
+	// WTP: the enemy ships in sight around this ship
+	enum WaterThreat
+	{
+		WATER_THREAT_NONE,     // no enemy ship
+		WATER_THREAT_HARMLESS, // only ships that are weaker or cannot reach us next turn
+		WATER_THREAT_REAL,     // a ship at least as strong can attack us next turn
+	};
+	WaterThreat AI_waterThreat(int iRange) const;
+	int AI_harmlessWaterFlags() const; // WTP
 
 	bool AI_treasureRetreat(int iMaxPathTurns = MAX_INT);
 	
@@ -591,6 +610,7 @@ protected:
 	void AI_unloadPassengers(bool bAll);
 	bool AI_wfTravelByShip(const CvCity& kTarget, CvCity* pPreferredPort);
 	bool AI_canCarryTo(const CvUnit& kPassenger) const; // WTP
+	bool AI_goodsComeFirst(const CvPlot& kDestination, int iWaited) const; // WTP
 	bool AI_isAfricaWorthy(YieldTypes eYield) const; // WTP
 	bool AI_collectGoodsForAfrica(); // WTP
 	bool AI_isSoldier() const;

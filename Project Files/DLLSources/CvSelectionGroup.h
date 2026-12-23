@@ -19,6 +19,11 @@ class CvSelectionGroup
 public:
 
 	__forceinline CvSelectionGroupAI& AI() { return (CvSelectionGroupAI&)*this; }
+
+	// WTP: the target of the last order to move that a player gave (pushMission with bManual), also when the order fails at once because
+	// there is no way (then the mission queue no longer has it): Python saves it as a waypoint (CvMainInterface.onWaypointMission)
+	static int s_iWtpLastManualMoveX;
+	static int s_iWtpLastManualMoveY;
 	__forceinline const CvSelectionGroupAI& AI() const { return (CvSelectionGroupAI&)*this; }
 
     /** NBMOD REF **/
@@ -141,6 +146,9 @@ public:
 	void setActivityType(ActivityTypes eNewValue);
 
 	AutomateTypes getAutomateType() const;
+	// WTP: the turn the automation was switched on (-1: none or unknown). NOT a member: the civ4 exe crashes at start when this class gets bigger (see the warning below), so the turn is kept in a table in CvSelectionGroup.cpp (key: owner and ID of the group)
+	int getAutomateTurn() const;
+	void setAutomateTurn(int iTurn);
 	bool isAutomated() const;
 	// bImplicit: the automation ends because a unit leaves the group (boarding, Europe): the units keep their tasks (WTP)
 	void setAutomateType(AutomateTypes eNewValue, bool bImplicit = false);
@@ -203,6 +211,7 @@ public:
 
 	bool canAssignTradeRoute(int iRouteID, bool bReusePath = false) const;
 	void assignTradeRoute(int iRouteID, bool bAssign);
+	void offerTransportName(bool bAuto); // WTP: the human player may give a numbered name to a transport that was just automated / got its first trade route
 	bool isAssignedTradeRoute(int iRouteId) const;
 	void clearTradeRoutes();
 
@@ -254,7 +263,7 @@ public:
 	virtual bool AI_launchAssault(CvPlot* pTargetCityPlot) = 0;
 	virtual void AI_groupBombard() = 0;
 
-	virtual bool AI_tradeRoutes() = 0;
+	virtual bool AI_tradeRoutes(const CvPlot* pVoyagePlot = NULL, bool bPickup = false) = 0;
 
 protected:
 	// WARNING: adding to this class will cause the civ4 exe to crash

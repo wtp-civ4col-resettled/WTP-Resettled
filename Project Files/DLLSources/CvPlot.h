@@ -153,6 +153,9 @@ public:
 
 	bool canBuild(BuildTypes eBuild, PlayerTypes ePlayer = NO_PLAYER, bool bTestVisible = false) const;
 	bool canBuildFortOnNativeLand(ImprovementTypes eImprovement) const;
+	// WTP: true only while CvUnit::canBuild asks for a road builder of the colonial AI (CvUnitAI::AI_isRoadUpgrader): it may
+	// build the higher road levels, which canBuild refuses to the colonial AI otherwise
+	static bool s_bAiRoadUpgrade;
 	int getBuildTime(BuildTypes eBuild) const;
 	int getBuildTurnsLeft(BuildTypes eBuild, int iNowExtra, int iThenExtra) const;
 	int getFeatureYield(BuildTypes eBuild, YieldTypes eYield, TeamTypes eTeam, CvCity** ppCity) const;
@@ -233,6 +236,11 @@ public:
 	bool isFort() const;
 	bool isMonastery() const;
 	bool isCanal() const;
+	bool isDeepCanal() const;
+	int countAdjacentConnectedCanals() const;
+	bool isAdjacentToCanal() const;
+	bool isAdjacentToFreshwaterCanal() const;
+	bool isCanalChainConnectedToFreshwater() const;
 	// R&R, ray, Monasteries and Forts - END
 
 	//R&R mod, vetiarvind, super forts merge, refactor checks for activating monastery and forts - start

@@ -121,6 +121,9 @@ namespace boost
 // setting this to false will provide the path to the exe dir instead
 // this is usually not needed as it's the working directory
 std::string GetDLLPath(bool bLoadDLLPath = true);
+void wtpCrashLogSelfTest(); // WTP: crash log test (file CrashLogTest.txt next to the DLL)
+void wtpCrashLogNote(const char* pcKind, const char* pcText, bool bCallChain); // WTP: a note (and with bCallChain the call chain) in CrashLog.txt next to the DLL
+bool wtpProductionChoicePending(int /*PlayerTypes*/ iPlayer); // WTP: a production choice of the player waits to be shown (CvGame.cpp)
 
 #include "NiColorA.h"
 #include "NiPoint2.h"
@@ -184,6 +187,8 @@ std::string GetDLLPath(bool bLoadDLLPath = true);
 #include "CvCityAI.h"
 #include "CvSelectionGroupAI.h"
 #include "CvUnitAI.h"
+#include "WtpTiming.h" // WTP: turn timing and runtime settings
+#include "WtpTurnClock.h" // WTP: the time of the last turn change for the interface
 
 // ScaledNum port from AdvCiv
 #include "IntegerConversion.h" // advc

@@ -28,6 +28,8 @@
 #include "CvGameTextMgr.h"
 #include "EXE/EXE_Plot.h"
 
+bool CvPlot::s_bAiRoadUpgrade = false; // WTP
+
 #define STANDARD_MINIMAP_ALPHA		(0.6f)
 
 // MAX_VISIBILITY_RANGE_PLOT is the max visibility range for a plot or a unit
@@ -2306,12 +2308,33 @@ bool CvPlot::canHaveImprovement(ImprovementTypes eImprovement, TeamTypes eTeam, 
 	// WTP, ray, small adjustment for Goodies spwawning hostile Units - END
 
 	// WTP, ray, Canal - START
-	if (GC.getImprovementInfo(eImprovement).isCanal())
+	// Deep canal: must be built on an existing regular canal tile
+	if (GC.getImprovementInfo(eImprovement).isDeepCanal())
 	{
-		// we do not want to allow endless long canals, only next to Water Plots
+		if (isCanal() && !isDeepCanal())
+		{
+			bValid = true;
+		}
+	}
+	// Enhanced canals: allow building adjacent to water OR adjacent to an existing canal (chain rule)
+	else if (GC.getImprovementInfo(eImprovement).isCanal())
+	{
 		if (isCoastalLand())
 		{
 			bValid = true;
+		}
+		else
+		{
+			// Canal chains: allow building adjacent to an existing canal
+			for (int iI = 0; iI < NUM_DIRECTION_TYPES; ++iI)
+			{
+				const CvPlot* pAdjacentPlot = plotDirection(getX_INLINE(), getY_INLINE(), ((DirectionTypes)iI));
+				if (pAdjacentPlot != NULL && pAdjacentPlot->isCanal())
+				{
+					bValid = true;
+					break;
+				}
+			}
 		}
 	}
 	// WTP, ray, Canal - END
@@ -2491,11 +2514,19 @@ bool CvPlot::canBuild(BuildTypes eBuild, PlayerTypes ePlayer, bool bTestVisible)
 
 			// Super Forts begin *AI_worker* - prevent forts from being built over when outside culture range
 			// WTP, ray, Canal -- also adjust here to prevent canals destroying other Improvements
+			// Exception: allow upgrading a regular canal to a deep canal
 			if (GC.getImprovementInfo(getImprovementType()).isActsAsCity() || GC.getImprovementInfo(getImprovementType()).isCanal())
 			{
-				if (!isWithinCultureRange(ePlayer) && !(getCultureRangeForts(ePlayer) > 1))
+				bool bIsDeepCanalUpgrade = (GC.getImprovementInfo(getImprovementType()).isCanal()
+					&& !GC.getImprovementInfo(getImprovementType()).isDeepCanal()
+					&& GC.getImprovementInfo(eImprovement).isDeepCanal());
+
+				if (!bIsDeepCanalUpgrade)
 				{
-					return false;
+					if (!isWithinCultureRange(ePlayer) && !(getCultureRangeForts(ePlayer) > 1))
+					{
+						return false;
+					}
 				}
 			}
 			// Super Forts end
@@ -2683,8 +2714,9 @@ bool CvPlot::canBuild(BuildTypes eBuild, PlayerTypes ePlayer, bool bTestVisible)
 		// R&R, ray, one Route Type after the other - START
 
 		// WTP: the colonial AI builds the first road level only, it is enough (its pioneers upgraded roads early and were
-		// missing for the improvements)
-		if (ePlayer != NO_PLAYER && GC.getRouteInfo(eRoute).getValue() > 1 && GET_PLAYER(ePlayer).AI_isWorkforcePlanned())
+		// missing for the improvements); only its road builders may (one in ten pioneers from the 10th on, see
+		// CvUnitAI::AI_isRoadUpgrader)
+		if (ePlayer != NO_PLAYER && GC.getRouteInfo(eRoute).getValue() > 1 && GET_PLAYER(ePlayer).AI_isWorkforcePlanned() && !s_bAiRoadUpgrade)
 		{
 			return false;
 		}
@@ -2765,7 +2797,7 @@ bool CvPlot::canBuild(BuildTypes eBuild, PlayerTypes ePlayer, bool bTestVisible)
 
 		// make sure the terrain in question can have the wanted feature
 		// ray, RaR, we additionally check for "needs River" here
-		if (!GC.getFeatureInfo(eResultFeature).isTerrain(getTerrainType()) || (GC.getFeatureInfo(eResultFeature).isRequiresRiver() && !isRiver()))
+		if (!GC.getFeatureInfo(eResultFeature).isTerrain(getTerrainType()) || (GC.getFeatureInfo(eResultFeature).isRequiresRiver() && !isRiver() && !isAdjacentToFreshwaterCanal()))
 		{
 			return false;
 		}
@@ -2792,6 +2824,18 @@ int CvPlot::getBuildTime(BuildTypes eBuild) const
 
 	iTime *= std::max(0, (GC.getTerrainInfo(getTerrainType()).getBuildModifier() + 100));
 	iTime /= 100;
+
+	// Canal chain cost escalation: each additional tile in the chain doubles the build time (capped at 4x)
+	if (GC.getBuildInfo(eBuild).getImprovement() != NO_IMPROVEMENT
+		&& GC.getImprovementInfo((ImprovementTypes)GC.getBuildInfo(eBuild).getImprovement()).isCanal())
+	{
+		int iChainSize = countAdjacentConnectedCanals();
+		int iMultiplier = std::min(iChainSize, 2);
+		for (int i = 0; i < iMultiplier; ++i)
+		{
+			iTime *= 2;
+		}
+	}
 
 	iTime *= GC.getGameSpeedInfo(GC.getGameINLINE().getGameSpeedType()).getGrowthPercent();
 	iTime /= 100;
@@ -4237,7 +4281,11 @@ PlayerTypes CvPlot::calculateCulturalOwner() const
 									if (isWithinCultureRange(pLoopCity->getOwnerINLINE()))
 									{
 										int iPriority = GC.getCityPlotPriority()[iI] + 5;
-										if ((iPriority < iBestPriority) || ((iPriority == iBestPriority) && (pLoopCity->getOwnerINLINE() == eBestPlayer)))
+										// WTP: with the same priority (cities of two players at the same distance) the one with more culture on the plot wins;
+										// before, the city that was found first in the scan of the plots won, whatever the culture was
+										const bool bMoreCulture = (iPriority == iBestPriority) && (pBestCity != NULL) && (pBestCity->getOwnerINLINE() != eBestPlayer)
+											&& (getCulture(pLoopCity->getOwnerINLINE()) > getCulture(pBestCity->getOwnerINLINE()));
+										if ((iPriority < iBestPriority) || ((iPriority == iBestPriority) && (pLoopCity->getOwnerINLINE() == eBestPlayer)) || bMoreCulture)
 										{
 											iBestPriority = iPriority;
 											pBestCity = pLoopCity;
@@ -4678,6 +4726,136 @@ bool CvPlot::isCanal() const
 
 	return false;
 }
+
+bool CvPlot::isDeepCanal() const
+{
+	if (getImprovementType() != NO_IMPROVEMENT && GC.getImprovementInfo(getImprovementType()).isDeepCanal())
+	{
+		return true;
+	}
+
+	return false;
+}
+
+int CvPlot::countAdjacentConnectedCanals() const
+{
+	// BFS through adjacent canal chain, bounded
+	static const int MAX_CANAL_CHAIN = 20;
+	const CvPlot* queue[MAX_CANAL_CHAIN];
+	int iHead = 0;
+	int iTail = 0;
+
+	// Seed with adjacent canals (not self - self may not be a canal yet)
+	for (int iI = 0; iI < NUM_DIRECTION_TYPES; ++iI)
+	{
+		const CvPlot* pAdj = plotDirection(getX_INLINE(), getY_INLINE(), ((DirectionTypes)iI));
+		if (pAdj != NULL && pAdj->isCanal() && iTail < MAX_CANAL_CHAIN)
+		{
+			queue[iTail++] = pAdj;
+		}
+	}
+
+	// Expand BFS
+	while (iHead < iTail)
+	{
+		const CvPlot* pCurrent = queue[iHead++];
+		for (int iI = 0; iI < NUM_DIRECTION_TYPES; ++iI)
+		{
+			const CvPlot* pAdj = plotDirection(pCurrent->getX_INLINE(), pCurrent->getY_INLINE(), ((DirectionTypes)iI));
+			if (pAdj == NULL || pAdj == this || !pAdj->isCanal() || iTail >= MAX_CANAL_CHAIN)
+			{
+				continue;
+			}
+			bool bSeen = false;
+			for (int j = 0; j < iTail; ++j)
+			{
+				if (queue[j] == pAdj) { bSeen = true; break; }
+			}
+			if (!bSeen)
+			{
+				queue[iTail++] = pAdj;
+			}
+		}
+	}
+	return iTail; // total connected canals (not counting self)
+}
+bool CvPlot::isAdjacentToCanal() const
+{
+	for (int iI = 0; iI < NUM_DIRECTION_TYPES; ++iI)
+	{
+		CvPlot* pAdjacentPlot = plotDirection(getX_INLINE(), getY_INLINE(), (DirectionTypes)iI);
+		if (pAdjacentPlot != NULL && pAdjacentPlot->isCanal())
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+bool CvPlot::isAdjacentToFreshwaterCanal() const
+{
+	for (int iI = 0; iI < NUM_DIRECTION_TYPES; ++iI)
+	{
+		CvPlot* pAdjacentPlot = plotDirection(getX_INLINE(), getY_INLINE(), (DirectionTypes)iI);
+		if (pAdjacentPlot != NULL && pAdjacentPlot->isCanal() && pAdjacentPlot->isCanalChainConnectedToFreshwater())
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+bool CvPlot::isCanalChainConnectedToFreshwater() const
+{
+	static const int MAX_CANAL_CHAIN = 20;
+	const CvPlot* queue[MAX_CANAL_CHAIN];
+	int iHead = 0;
+	int iTail = 0;
+
+	// Seed: this plot itself (must be a canal)
+	if (!isCanal())
+	{
+		return false;
+	}
+	queue[iTail++] = this;
+
+	// BFS through canal chain
+	while (iHead < iTail)
+	{
+		const CvPlot* pCurrent = queue[iHead++];
+
+		// Check all neighbors of current canal for freshwater or more canals
+		for (int iI = 0; iI < NUM_DIRECTION_TYPES; ++iI)
+		{
+			const CvPlot* pAdj = plotDirection(pCurrent->getX_INLINE(), pCurrent->getY_INLINE(), (DirectionTypes)iI);
+			if (pAdj == NULL)
+			{
+				continue;
+			}
+
+			// Freshwater found?
+			if (pAdj->isLake() || pAdj->getTerrainType() == TERRAIN_LARGE_RIVERS || pAdj->isRiver())
+			{
+				return true;
+			}
+
+			// Expand BFS to connected canals
+			if (pAdj->isCanal() && iTail < MAX_CANAL_CHAIN)
+			{
+				bool bSeen = false;
+				for (int j = 0; j < iTail; ++j)
+				{
+					if (queue[j] == pAdj) { bSeen = true; break; }
+				}
+				if (!bSeen)
+				{
+					queue[iTail++] = pAdj;
+				}
+			}
+		}
+	}
+	return false;
+}
 // R&R, ray, Monasteries and Forts - END
 
 
@@ -4860,7 +5038,7 @@ bool CvPlot::canHaveFeature(FeatureTypes eFeature) const
 		}
 	}
 
-	if (GC.getFeatureInfo(eFeature).isRequiresRiver() && !isRiver())
+	if (GC.getFeatureInfo(eFeature).isRequiresRiver() && !isRiver() && !isAdjacentToFreshwaterCanal())
 	{
 		return false;
 	}
@@ -4922,11 +5100,22 @@ bool CvPlot::isValidDomainForAction(UnitTypes eUnit) const
 	case DOMAIN_SEA:
 
 		// WTP, ray, Canal - START
-		// in Canals, which are actually on land plots, we do not want to have any Ships bigger than Coastal Ships or Fishing Boats
-		// WTP: ships that cannot sail to Europe count as coastal ships (see CvUnit::canMoveInto)
-		if (!isWater() && kUnitInfo.canSailToEurope() && !(kUnitInfo.isGatherBoat() && kUnitInfo.getHarbourSpaceNeeded() == 1) && getImprovementType() != NO_IMPROVEMENT && GC.getImprovementInfo(getImprovementType()).isCanal())
+		// Canal ship filtering: regular canals allow coastal ships + gather boats; deep canals allow lake-capable ships
+		if (!isWater() && isCanal())
 		{
-			return false;
+			if (isDeepCanal())
+			{
+				// Deep canal: block ships that cannot traverse lakes
+				return !kUnitInfo.getTerrainImpassable(TERRAIN_LAKE);
+			}
+			else
+			{
+				// Regular canal: only coastal ships and fishing boats pass. WTP: ships that cannot sail to Europe count as coastal ships
+				// (since coastal ships may enter the ocean, Unit Travel Restrictions, the ocean terrain no longer tells them apart from the ships
+				// that sail to Europe); the fishing boat (gather boat with harbour space 1) passes as well
+				return (!kUnitInfo.canSailToEurope()
+					|| (kUnitInfo.isGatherBoat() && kUnitInfo.getHarbourSpaceNeeded() == 1));
+			}
 		}
 		// WTP, ray, Canal - END
 
@@ -5245,10 +5434,11 @@ CvArea* CvPlot::getAdjacentSeaArea() const
 	CvMap& kMap = GC.getMap();
 	const int iPlotX = getX_INLINE();
 	const int iPlotY = getY_INLINE();
-	int iRange = 1;
 
 	CvArea* pArea = area();
+	CvArea* pLakeArea = NULL;
 
+	// Fast path: check directly adjacent plots for water
 	LOOP_ADJACENT_PLOTS(iPlotX, iPlotY, 1)
 	{
 		CvPlot* pLoopPlot = kMap.plotINLINE(iLoopX, iLoopY);
@@ -5259,6 +5449,81 @@ CvArea* CvPlot::getAdjacentSeaArea() const
 			{
 				return pArea;
 			}
+			if (pLakeArea == NULL)
+			{
+				pLakeArea = pArea;
+			}
+		}
+	}
+
+	if (pLakeArea != NULL)
+	{
+		return pLakeArea;
+	}
+
+	// Canal BFS: if this is a canal with no adjacent water, follow canal chain to find reachable water
+	if (isCanal())
+	{
+		static const int MAX_CANAL_BFS = 20;
+		const CvPlot* queue[MAX_CANAL_BFS];
+		int iHead = 0;
+		int iTail = 0;
+
+		// Seed with adjacent canals
+		for (int iI = 0; iI < NUM_DIRECTION_TYPES; ++iI)
+		{
+			const CvPlot* pAdj = plotDirection(iPlotX, iPlotY, ((DirectionTypes)iI));
+			if (pAdj != NULL && pAdj->isCanal() && iTail < MAX_CANAL_BFS)
+			{
+				queue[iTail++] = pAdj;
+			}
+		}
+
+		CvArea* pBfsLakeArea = NULL;
+
+		while (iHead < iTail)
+		{
+			const CvPlot* pCurrent = queue[iHead++];
+
+			// Check this canal's adjacent plots for water
+			for (int iI = 0; iI < NUM_DIRECTION_TYPES; ++iI)
+			{
+				const CvPlot* pAdj = plotDirection(pCurrent->getX_INLINE(), pCurrent->getY_INLINE(), ((DirectionTypes)iI));
+				if (pAdj == NULL)
+				{
+					continue;
+				}
+				if (pAdj->isWater())
+				{
+					CvArea* pWaterArea = pAdj->area();
+					if (!pWaterArea->isLake())
+					{
+						return pWaterArea; // ocean - best result
+					}
+					if (pBfsLakeArea == NULL)
+					{
+						pBfsLakeArea = pWaterArea;
+					}
+				}
+				else if (pAdj->isCanal() && pAdj != this && iTail < MAX_CANAL_BFS)
+				{
+					// Enqueue unseen canals
+					bool bSeen = false;
+					for (int j = 0; j < iTail; ++j)
+					{
+						if (queue[j] == pAdj) { bSeen = true; break; }
+					}
+					if (!bSeen)
+					{
+						queue[iTail++] = pAdj;
+					}
+				}
+			}
+		}
+
+		if (pBfsLakeArea != NULL)
+		{
+			return pBfsLakeArea;
 		}
 	}
 
@@ -6539,7 +6804,20 @@ void CvPlot::setFeatureType(FeatureTypes eNewValue, int iVariety)
 			updateSeeFromSight(true);
 		}
 
-		updateFeatureSymbol();
+		// WTP: the tile art (forests and other trees, ice) is built again only if the old or the new feature has some: the weather (storm, fog, ...)
+		// comes and goes on many plots every turn and has none (about 400 rebuilds per turn on a big map). A memory probe (2026-12-14) showed 512 x 512
+		// pictures in the heap of the game that are never freed; an A/B test of 50 turns from the same savegame: with this rule and the one of
+		// CvUnit::setProfession the address space grew 10.5 MB per turn, without them 14.1 MB
+		bool bTileArt = false;
+		if (eOldFeature != NO_FEATURE && GC.getFeatureInfo(eOldFeature).getArtInfo()->getTileArtType() != TILE_ART_TYPE_NONE)
+		{
+			bTileArt = true;
+		}
+		if (eNewValue != NO_FEATURE && GC.getFeatureInfo(eNewValue).getArtInfo()->getTileArtType() != TILE_ART_TYPE_NONE)
+		{
+			bTileArt = true;
+		}
+		updateFeatureSymbol(false, bTileArt);
 
 		if (getFeatureType() == NO_FEATURE)
 		{
@@ -6739,6 +7017,18 @@ void CvPlot::setImprovementType(ImprovementTypes eNewValue)
 		// CvPlot::hasYield cache - start - Nightinggale
 		setYieldCache();
 		// CvPlot::hasYield cache - end - Nightinggale
+
+		// Rebuild water area bridge graph when deep canals change (skip during load)
+		if (GC.getGameINLINE().isFinalInitialized())
+		{
+			bool bOldDeepCanal = (eOldImprovement != NO_IMPROVEMENT && GC.getImprovementInfo(eOldImprovement).isDeepCanal());
+			bool bNewDeepCanal = (eNewValue != NO_IMPROVEMENT && GC.getImprovementInfo(eNewValue).isDeepCanal());
+			if (bOldDeepCanal != bNewDeepCanal)
+			{
+				GC.getMap().rebuildWaterAreaBridges();
+			}
+		}
+
 	}
 }
 
@@ -7118,6 +7408,7 @@ int CvPlot::calculateNatureYield(YieldTypes eYield, TeamTypes eTeam, bool bIgnor
 	if (isHills())
 	{
 		iYield += GC.getYieldInfo(eYield).getHillsChange();
+		iYield += GC.getTerrainInfo(getTerrainType()).getHillsYieldChange(eYield); // WTP: terrain specific hills change
 	}
 
 	//WTP, ray, Lakes - START
@@ -8873,6 +9164,16 @@ void CvPlot::updateFeatureSymbolVisibility()
 		{
 			if(GC.getFeatureInfo(getFeatureType()).isVisibleAlways())
 				bVisible = true;
+			// WTP: the weather (features made every round, e.g. the drifting fog) is not shown on the plots of the colony in the city screen:
+			// it hides the plots, the units and the yields there (CyGame.wtpRefreshWeatherSymbols when the city screen comes up / goes)
+			if (bVisible && GC.getFeatureInfo(getFeatureType()).isGeneratedEveryRound() && gDLL->getInterfaceIFace()->isCityScreenUp())
+			{
+				const CvCity* pCity = gDLL->getInterfaceIFace()->getHeadSelectedCity();
+				if (pCity != NULL && plotDistance(getX_INLINE(), getY_INLINE(), pCity->getX_INLINE(), pCity->getY_INLINE()) <= static_cast<int>(CITY_PLOTS_RADIUS) + 1)
+				{
+					bVisible = false;
+				}
+			}
 		}
 
 		bool wasVisible = !gDLL->getFeatureIFace()->IsHidden(m_pFeatureSymbol);
@@ -10820,7 +11121,7 @@ void CvPlot::doFort()
 							int iGoldRewardRandomBase = GC.getWILD_ANIMAL_REWARD_RANDOM_BASE();
 							int iGold = GC.getGameINLINE().getSorenRandNum(iGoldRewardRandomBase, "Animal Kill Reward");
 							OOS_LOG("Fort kill animal", iGold);
-							GET_PLAYER(FortOwner).changeGold(iGold);
+							{ WtpLedgerScope kLedger(WTP_LEDGER_EVENTS); GET_PLAYER(FortOwner).changeGold(iGold); } // WTP: the ledger of the treasury
 
 							szBuffer = gDLL->getText("TXT_KEY_FORT_IMPROVEMENT_KILLED_ANIMAL", iGold);
 							gDLL->UI().addPlayerMessage(FortOwner, false, GC.getEVENT_MESSAGE_TIME(), szBuffer, "AS2D_CIVIC_ADOPT", MESSAGE_TYPE_MINOR_EVENT, NULL, COLOR_GREEN, getX_INLINE(), getY_INLINE(), true, true);
@@ -11015,7 +11316,7 @@ void CvPlot::doMonastery()
 							int iGoldRewardRandomBase = GC.getDefineINT("MONASTERY_PRESENT_BASE");
 							int iGold = GC.getGameINLINE().getSorenRandNum(iGoldRewardRandomBase, "Monastery Present");
 							OOS_LOG("Monastery gold", iGold);
-							GET_PLAYER(MonasteryOwner).changeGold(iGold);
+							{ WtpLedgerScope kLedger(WTP_LEDGER_COLONY_OTHER); GET_PLAYER(MonasteryOwner).changeGold(iGold); } // WTP: the ledger of the treasury
 							pLoopUnit2->AI_setUnitAIState(UNITAI_STATE_RETURN_HOME);
 							szBuffer = gDLL->getText("TXT_KEY_MONASTERY_IMPROVEMENT_GOT_PRESENT", iGold);
 							gDLL->UI().addPlayerMessage(MonasteryOwner, false, GC.getEVENT_MESSAGE_TIME(), szBuffer, "AS2D_CIVIC_ADOPT", MESSAGE_TYPE_MINOR_EVENT, NULL, COLOR_GREEN, getX_INLINE(), getY_INLINE(), true, true);

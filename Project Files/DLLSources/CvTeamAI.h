@@ -67,6 +67,8 @@ public:
 	bool AI_isLandWar(TeamTypes eOther) const;
 	int AI_warPowerVersus(TeamTypes eOther) const;
 	int AI_defensiveWarPowerOf(TeamTypes eTarget) const;
+	bool AI_isStrongEnoughForWar(TeamTypes eTarget) const; // WTP
+	void AI_doPreparedLimitedWar(TeamTypes eTarget, int iTimeModifier); // WTP
 	int AI_mapTradeVal(TeamTypes eTeam) const;
 	DenialTypes AI_mapTrade(TeamTypes eTeam) const;
 

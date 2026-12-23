@@ -74,6 +74,31 @@ bool CyUnit::generatePath(CyPlot* pToPlot, int iFlags, bool bReuse, int* piPathT
 	return m_pUnit ? m_pUnit->generatePath(pToPlot->getPlot(), iFlags, bReuse, piPathTurns, -1, /*bUseTempFinder*/true, /*bCalledFromPython*/true) : false;
 }
 
+int CyUnit::getPatrolCenter()
+{
+	if (m_pUnit == NULL || m_pUnit->getGroup() == NULL || m_pUnit->getGroup()->getAutomateType() != AUTOMATE_PATROL)
+	{
+		return -1;
+	}
+	return static_cast<const CvUnitAI*>(m_pUnit)->AI_getPatrolCenter();
+}
+
+// WTP: Python cannot read the int* of generatePath, so the turns are returned (counted with the full moves of the unit at the start, as the turns in the log of the transport statistics): the number of turns that the path of the unit to the plot takes (terrain, roads, rivers and the moves of
+// the unit counted by the pathfinder, as the numbers of the path that is shown on the map), -1 if there is no path
+int CyUnit::getPathTurnsTo(CyPlot* pToPlot)
+{
+	if (m_pUnit == NULL || pToPlot == NULL)
+	{
+		return -1;
+	}
+	int iPathTurns = MAX_INT;
+	if (!m_pUnit->generatePath(pToPlot->getPlot(), 0, false, &iPathTurns, -1, /*bUseTempFinder*/true, /*bCalledFromPython*/true) || iPathTurns == MAX_INT)
+	{
+		return -1;
+	}
+	return iPathTurns;
+}
+
 bool CyUnit::canEnterTerritory(int /*PlayerTypes*/ ePlayer, bool bIgnoreRightOfPassage)
 {
 	return m_pUnit ? (int) m_pUnit->canEnterTerritory((PlayerTypes) ePlayer, bIgnoreRightOfPassage) : false;
@@ -275,6 +300,11 @@ int /*InvisibleTypes*/ CyUnit::getSeeInvisibleType(int i)
 {
 	return m_pUnit ? (int) m_pUnit->getSeeInvisibleType(i) : (int) NO_INVISIBLE;
 }
+bool CyUnit::canReachHarbour(int iHarbour)
+{
+	return m_pUnit ? m_pUnit->canReachHarbour(iHarbour) : false;
+}
+
 bool CyUnit::isHuman()
 {
 	return m_pUnit ? m_pUnit->isHuman() : false;
@@ -934,6 +964,10 @@ bool CyUnit::isCargo()
 {
 	return m_pUnit ? m_pUnit->isCargo() : false;
 }
+bool CyUnit::canTransportTo()
+{
+	return m_pUnit ? m_pUnit->canTransportTo() : false;
+}
 int CyUnit::getExtraDomainModifier(int /*DomainTypes*/ eIndex)
 {
 	return m_pUnit ? m_pUnit->getExtraDomainModifier((DomainTypes) eIndex) : -1;
@@ -953,6 +987,31 @@ std::wstring CyUnit::getNameKey()
 std::wstring CyUnit::getNameNoDesc()
 {
 	return m_pUnit ? m_pUnit->getNameNoDesc() : L"";
+}
+
+extern CvWString wtpTransportChartDataText(const CvUnit* pUnit);
+std::wstring CyUnit::getTransportChartData() const
+{
+	return m_pUnit ? std::wstring(wtpTransportChartDataText(m_pUnit).GetCString()) : L"";
+}
+bool CyUnit::hasNativeTradeAutomation() const
+{
+	return m_pUnit ? static_cast<const CvUnitAI*>(m_pUnit)->AI_hasNativeTradeAutomation() : false;
+}
+extern CvWString wtpTransportCargoText(const CvUnit* pUnit);
+extern CvWString wtpTransportOrdersText(const CvUnit* pUnit);
+std::wstring CyUnit::getTransportCargoText() const
+{
+	return m_pUnit ? std::wstring(wtpTransportCargoText(m_pUnit).GetCString()) : L"";
+}
+std::wstring CyUnit::getTransportOrdersText() const
+{
+	return m_pUnit ? std::wstring(wtpTransportOrdersText(m_pUnit).GetCString()) : L"";
+}
+extern CvWString wtpTransportStatsText(const CvUnit* pUnit);
+std::wstring CyUnit::getTransportStatsText() const
+{
+	return m_pUnit ? std::wstring(wtpTransportStatsText(m_pUnit).GetCString()) : L"";
 }
 std::wstring CyUnit::getNameAndProfession()
 {

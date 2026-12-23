@@ -63,6 +63,9 @@ public:
 	void reviveActivePlayer();
 	int getNumHumanPlayers();
 	int getGameTurn();
+	int getWtpTurnBlocks() const; // WTP: finished measurements of the turn change time (this run of the game)
+	int getWtpLastTurnMs() const; // WTP: time of the last turn change without animated fights (ms)
+	int getWtpLastTurnNo() const; // WTP: game turn of that measurement
 	void setGameTurn(int iNewValue);
 	int getTurnYear(int iGameTurn);
 	int getGameTurnYear();
@@ -78,6 +81,8 @@ public:
 	int getStartYear() const;
 	void setStartYear(int iNewValue);
 	int getEstimateEndTurn() const;
+	std::string getModVersion() const; // WTP: the revision of the build (szGitVersion), for the tooltip of the date
+	std::string getModBuildDate() const; // WTP: date and time of the build
 	void setEstimateEndTurn(int iNewValue);
 	int getTurnSlice() const;
 	int getMinutesPlayed() const;
@@ -167,7 +172,39 @@ public:
 	int getReplayMessagePlayer(int i) const;
 	ColorTypes getReplayMessageColor(int i) const;
 	std::wstring getReplayMessageText(int i) const;
+	void setCursorClient(int iX, int iY) const; // WTP: puts the cursor on a place of the game window
+	int getMiddleClickX() const; // WTP: where the cursor was at the last wheel click
+	int getMiddleClickY() const;
+	bool takeMiddleClick(); // WTP: was the mouse wheel clicked (frozen tooltip: jump to the waypoint)?
+	std::wstring getWidgetHelpText() const; // WTP: the last help text the game asked for (widget under the cursor)
+	int getWidgetHelpCount() const; // WTP: counts the help requests (a change means a new request)
+	int getWidgetHelpType() const; // WTP: widget type of the last help request
+	std::wstring getWidgetHelpFor(int eWidgetType, int iData1, int iData2, bool bOption) const; // WTP: the help text of a widget (as parseHelp makes it)
+	std::wstring getCityBarHelpFor(int iPlayer, int iCityID) const; // WTP: the tooltip text of the banner of a city (tooltip of the cities list)
+	bool isDiplomacyUp() const; // WTP: is a diplomacy screen open
+	bool wtpIsOtherPopupPending() const; // WTP: a popup or a diplomacy screen is up or waits for the active player (the production choice window waits for it)
+	void wtpRefreshWeatherSymbols(); // WTP: the weather features shown / hidden again (city screen up or not, CvPlot::updateFeatureSymbolVisibility)
+	void setPopupCenter(bool bNewValue); // WTP: option: the popups are moved from the top right to the middle of the screen
+	void updatePopupCenter(); // WTP: the same, called in every frame
+	void setHideYieldHelp(bool bNewValue); // WTP: no game help for the goods pictures of the import / export window in the city screen (own tooltip)
+	void setHideGameHelp(bool bNewValue); // WTP: no game help text for HUD elements while the diplomacy screen is open (own tooltip on)
 	uint getNumReplayMessages() const;
+	// WTP: the messages of the turn for the message panel of the main interface
+	int getNumHudMessages() const;
+	std::wstring getHudMessageText(int i) const;
+	int getHudMessageX(int i) const;
+	int getHudMessageY(int i) const;
+	int getNumHudMessagesPrevious() const;
+	int getNumHudPriority() const;
+	void addHudMessage(std::wstring szText, bool bPriority) const; // WTP: a message of the Python code for the message panel (priority: at the top)
+	// WTP: the same as CyInterface().addMessage, but through the DLL: the message panel gets the message (CyInterface goes to the exe directly)
+	void addMessage(int iPlayer, bool bForce, int iLength, std::wstring szString, std::string szSound, int eType, std::string szIcon, int eFlashColor,
+		int iFlashX, int iFlashY, bool bShowOffScreenArrows, bool bShowOnScreenArrows) const;
+	int getNumHudPriorityPrevious() const;
+	std::wstring getHudMessagePreviousText(int i) const;
+	int getHudMessagePreviousX(int i) const;
+	int getHudMessagePreviousY(int i) const;
+	void openDomesticMarket(int iCityID) const; // WTP: opens the domestic market popup of a city
 	CyReplayInfo* getReplayInfo() const;
 	void saveReplay(int iPlayer);
 	void addPlayer(int /*PlayerTypes*/ eNewPlayer, int /*LeaderHeadTypes*/ eLeader, int /*CivilizationTypes*/ eCiv);
@@ -194,6 +231,23 @@ public:
 	void setChurchPlayer(int /*PlayerTypes*/ eNewValue);
 	bool isChurchPlayer(int /*PlayerTypes*/ ePlayer);
 	// R&R, ray, the Church - END
+
+	// WTP: helpers for the python windows: mouse wheel, cursor position, control / shift key
+	void setWheelCapture(bool bOn) const; // the mouse wheel is collected (takeWheelNotches) instead of zooming the map
+	int takeWheelNotches() const; // the notches of the wheel since the last call (positive: away from the user)
+	bool isCtrlKeyPressed() const;
+	bool isShiftKeyPressed() const; // is the shift key down
+	int getCursorClientX() const; // mouse position in the game window (-1 if unknown)
+	int getCursorClientY() const;
+	bool diplomacyPlaceAvailable(int iPlayer) const; // WTP: diplomacy screen: is there a settlement of this player to name (known to the active team)
+	void diplomacyShowEnemy(int iEnemyTeam) const; // WTP: diplomacy screen: the settlements of the possible enemy (request to join a war) blink too
+	void diplomacyShowPlace(int iPlayer) const; // WTP: diplomacy screen: message with the nearest settlement of this player, blinking on the minimap
+
+	// WTP: the amount dialog of the transfers (python)
+	bool isArrowKeyPressed(int iDir) const; // 0: left, 1: right, 2: up, 3: down
+	bool isVirtualKeyPressed(int iVirtualKey) const; // a Windows virtual key code (VK_...) is down
+	void sendYieldTransfer(int iUnitID, int iData3, int iYield, int iAmount, bool bPlayerAction) const; // the amount dialog sends the transfer of goods
+	void sendDiploYieldAmount(int iYield, int iAmount, int iFromPlayer) const; // the amount dialog sets the amount of goods of a diplomacy deal
 
 protected:
 	const CvGame* const m_pGame;

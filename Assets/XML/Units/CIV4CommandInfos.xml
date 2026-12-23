@@ -203,11 +203,11 @@
 			<bShiftDown>1</bShiftDown>
 			<bCtrlDown>0</bCtrlDown>
 			<iHotKeyPriority>1</iHotKeyPriority>
-			<HotKeyAlt/>
+			<HotKeyAlt>KB_U</HotKeyAlt>
 			<bAltDownAlt>0</bAltDownAlt>
-			<bShiftDownAlt>0</bShiftDownAlt>
-			<bCtrlDownAlt>0</bCtrlDownAlt>
-			<iHotKeyPriorityAlt>0</iHotKeyPriorityAlt>
+			<bShiftDownAlt>1</bShiftDownAlt>
+			<bCtrlDownAlt>1</bCtrlDownAlt>
+			<iHotKeyPriorityAlt>1</iHotKeyPriorityAlt>
 			<bVisible>1</bVisible>
 			<Button>Art/Interface/Game Hud/Actions/unload_all_high_res.dds</Button>
 		</CommandInfo>
@@ -665,7 +665,7 @@
 			<Type>COMMAND_TRANSPORT_TO_CITY</Type>
 			<Description>TXT_KEY_COMMAND_TRANSPORT_TO_CITY</Description>
 			<Help>TXT_KEY_COMMAND_TRANSPORT_TO_CITY_HELP</Help>
-			<HotKey>KB_T</HotKey>
+			<HotKey/>
 			<bAltDown>0</bAltDown>
 			<bShiftDown>0</bShiftDown>
 			<bCtrlDown>0</bCtrlDown>
@@ -675,7 +675,7 @@
 			<bShiftDownAlt>0</bShiftDownAlt>
 			<bCtrlDownAlt>0</bCtrlDownAlt>
 			<iHotKeyPriorityAlt>0</iHotKeyPriorityAlt>
-			<bVisible>1</bVisible>
+			<bVisible>0</bVisible>
 			<Button>Art/Interface/Game Hud/Actions/transport_to_city_high_res.dds</Button>
 		</CommandInfo>
 		<CommandInfo>

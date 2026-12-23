@@ -4,6 +4,11 @@
 
 #include "CvGameCoreDLL.h"
 #include "CyGame.h"
+#include "CvDLLWidgetData.h"
+#include "CvGameTextMgr.h"
+#include "CvDLLInterfaceIFaceBase.h"
+#include "CvPopupInfo.h"
+#include "CvDLLInterfaceIFaceBase.h"
 #include "CvGameAI.h"
 #include "CyGlobalContext.h"
 #include "CyPlayer.h"
@@ -173,6 +178,21 @@ int CyGame::getGameTurn()
 {
 	return m_pGame ? m_pGame->getGameTurn() : -1;
 }
+
+int CyGame::getWtpTurnBlocks() const
+{
+	return WtpTurnClock::data().iBlocks;
+}
+
+int CyGame::getWtpLastTurnMs() const
+{
+	return (int)WtpTurnClock::data().iLastMs;
+}
+
+int CyGame::getWtpLastTurnNo() const
+{
+	return WtpTurnClock::data().iLastTurn;
+}
 void CyGame::setGameTurn(int iNewValue)
 {
 	if (m_pGame)
@@ -244,6 +264,17 @@ void CyGame::setStartYear(int iNewValue)
 	{
 		pointer(CREATE_ASSERT_DATA)->setStartYear(iNewValue);
 	}
+}
+// WTP: revision and build date of the DLL (defined in CvInitCore.cpp), shown in the tooltip of the date
+extern const char* szGitVersion;
+extern const char* getWtpBuildDate();
+std::string CyGame::getModVersion() const
+{
+	return (NULL != szGitVersion ? szGitVersion : "?");
+}
+std::string CyGame::getModBuildDate() const
+{
+	return getWtpBuildDate();
 }
 int CyGame::getEstimateEndTurn() const
 {
@@ -670,6 +701,257 @@ std::wstring CyGame::getReplayMessageText(int i) const
 {
 	return (NULL != m_pGame ? m_pGame->getReplayMessageText(i) : L"");
 }
+
+
+
+
+int CyGame::getMiddleClickX() const
+{
+	return m_pGame ? m_pGame->getMiddleClickX() : -1;
+}
+
+int CyGame::getMiddleClickY() const
+{
+	return m_pGame ? m_pGame->getMiddleClickY() : -1;
+}
+
+bool CyGame::takeMiddleClick()
+{
+	if (m_pGame)
+	{
+		return pointer(CREATE_ASSERT_DATA)->takeMiddleClick();
+	}
+	return false;
+}
+
+
+
+// WTP: the cursor goes to a place of the game window (the nested tooltips take the cursor along when their windows jump to a waypoint)
+void CyGame::setCursorClient(int iX, int iY) const
+{
+	HWND hWnd = GetForegroundWindow();
+	DWORD iProcess = 0;
+	if (hWnd == NULL || GetWindowThreadProcessId(hWnd, &iProcess) == 0 || iProcess != GetCurrentProcessId())
+	{
+		return;
+	}
+	POINT pt;
+	pt.x = iX;
+	pt.y = iY;
+	if (ClientToScreen(hWnd, &pt))
+	{
+		SetCursorPos(pt.x, pt.y);
+	}
+}
+
+
+// WTP: the last help text of a widget of the interface (see CvDLLWidgetData::parseHelp)
+extern CvWString wtpGetWidgetHelpText();
+extern int wtpGetWidgetHelpCount();
+extern int wtpGetWidgetHelpType();
+extern void wtpSetHideGameHelp(bool b);
+extern void wtpSetInternalHelp(bool b);
+extern void wtpSetHideYieldHelp(bool b);
+extern void wtpSetPopupCenter(bool bNewValue); // (CvDLLButtonPopup.cpp)
+extern void wtpPopupCenterTick();
+extern bool wtpIsDiplomacyUp();
+std::wstring CyGame::getWidgetHelpText() const
+{
+	return std::wstring(wtpGetWidgetHelpText().GetCString());
+}
+int CyGame::getWidgetHelpCount() const
+{
+	return wtpGetWidgetHelpCount();
+}
+int CyGame::getWidgetHelpType() const
+{
+	return wtpGetWidgetHelpType();
+}
+std::wstring CyGame::getWidgetHelpFor(int eWidgetType, int iData1, int iData2, bool bOption) const
+{
+	// the same text the game gets from CvDLLWidgetData::parseHelp for this widget; asked for inside the Python help callback, so that the
+	// own tooltip window is made before the game shows its own tooltip (changing the screen afterwards makes the game tooltip disappear)
+	CvWidgetDataStruct widgetData;
+	widgetData.m_iData1 = iData1;
+	widgetData.m_iData2 = iData2;
+	widgetData.m_bOption = bOption;
+	widgetData.m_eWidgetType = (WidgetTypes)eWidgetType;
+	CvWStringBuffer szBuffer;
+	wtpSetInternalHelp(true);
+	CvDLLWidgetData::getInstance().parseHelp(szBuffer, widgetData);
+	wtpSetInternalHelp(false);
+	return std::wstring(szBuffer.getCString());
+}
+
+std::wstring CyGame::getCityBarHelpFor(int iPlayer, int iCityID) const
+{
+	// the text that the game shows when the cursor is on the banner of the city (CvGameTextMgr::setCityBarHelp); only for cities of a player
+	if (iPlayer < 0 || iPlayer >= MAX_PLAYERS)
+	{
+		return std::wstring();
+	}
+	CvCity* pCity = GET_PLAYER((PlayerTypes)iPlayer).getCity(iCityID);
+	if (pCity == NULL)
+	{
+		return std::wstring();
+	}
+	CvWStringBuffer szBuffer;
+	GAMETEXT.setCityBarHelp(szBuffer, pCity);
+	return std::wstring(szBuffer.getCString());
+}
+
+bool CyGame::isDiplomacyUp() const
+{
+	return wtpIsDiplomacyUp();
+}
+
+void CyGame::wtpRefreshWeatherSymbols()
+{
+	CvMap& kMap = GC.getMap();
+	for (int iI = 0; iI < kMap.numPlotsINLINE(); ++iI)
+	{
+		CvPlot* pPlot = kMap.plotByIndexINLINE(iI);
+		if (pPlot != NULL && pPlot->getFeatureType() != NO_FEATURE && GC.getFeatureInfo(pPlot->getFeatureType()).isGeneratedEveryRound())
+		{
+			pPlot->updateFeatureSymbolVisibility();
+		}
+	}
+}
+
+// WTP: the production choice window (python, drawn on the main interface, not a popup) gives way to the popups and diplomacy screens of the
+// turn: as the old popup of the production did, it comes after them. True while a popup or a diplomacy screen is up, or one waits in the
+// queues of the active player (diplomacy, popups other than the production choices and the python screens).
+bool CyGame::wtpIsOtherPopupPending() const
+{
+	// (isPopupQueued: the popups the game has taken from the queue of the player and not shown yet, also the production choices: their
+	// windows come when they are all through)
+	if (gDLL->getInterfaceIFace()->isPopupUp() || gDLL->getInterfaceIFace()->isPopupQueued() || gDLL->isDiplomacy() || gDLL->isMPDiplomacyScreenUp())
+	{
+		return true;
+	}
+	const PlayerTypes ePlayer = GC.getGameINLINE().getActivePlayer();
+	if (ePlayer == NO_PLAYER)
+	{
+		return false;
+	}
+	const CvPlayer& kPlayer = GET_PLAYER(ePlayer);
+	if (!kPlayer.getDiplomacy().empty())
+	{
+		return true;
+	}
+	const CvPopupQueue& kPopups = kPlayer.getPopups();
+	for (CvPopupQueue::const_iterator it = kPopups.begin(); it != kPopups.end(); ++it)
+	{
+		const CvPopupInfo* pInfo = *it;
+		if (pInfo != NULL && pInfo->getButtonPopupType() != BUTTONPOPUP_CHOOSEPRODUCTION && pInfo->getButtonPopupType() != BUTTONPOPUP_PYTHON_SCREEN)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+void CyGame::setHideGameHelp(bool bNewValue)
+{
+	wtpSetHideGameHelp(bNewValue);
+}
+
+void CyGame::setPopupCenter(bool bNewValue)
+{
+	wtpSetPopupCenter(bNewValue);
+}
+
+void CyGame::updatePopupCenter()
+{
+	wtpPopupCenterTick();
+}
+
+void CyGame::setHideYieldHelp(bool bNewValue)
+{
+	wtpSetHideYieldHelp(bNewValue);
+}
+
+
+
+int CyGame::getNumHudMessages() const
+{
+	return WtpHudMessages::getNum();
+}
+std::wstring CyGame::getHudMessageText(int i) const
+{
+	return std::wstring(WtpHudMessages::getText(i).GetCString());
+}
+int CyGame::getHudMessageX(int i) const
+{
+	return WtpHudMessages::getX(i);
+}
+int CyGame::getHudMessageY(int i) const
+{
+	return WtpHudMessages::getY(i);
+}
+void CyGame::addHudMessage(std::wstring szText, bool bPriority) const
+{
+	if (bPriority)
+	{
+		WtpHudMessages::addTop(CvWString(szText));
+		return;
+	}
+	WtpHudMessages::add(CvWString(szText), -1, -1);
+}
+
+void CyGame::addMessage(int iPlayer, bool bForce, int iLength, std::wstring szString, std::string szSound, int eType, std::string szIcon, int eFlashColor,
+	int iFlashX, int iFlashY, bool bShowOffScreenArrows, bool bShowOnScreenArrows) const
+{
+	if (iPlayer < 0 || iPlayer >= MAX_PLAYERS)
+	{
+		return;
+	}
+	gDLL->getInterfaceIFace()->addPlayerMessage((PlayerTypes)iPlayer, bForce, iLength, CvWString(szString), Coordinates(iFlashX, iFlashY),
+		szSound.empty() ? NULL : szSound.c_str(), (InterfaceMessageTypes)eType, szIcon.empty() ? NULL : szIcon.c_str(), (ColorTypes)eFlashColor,
+		bShowOffScreenArrows, bShowOnScreenArrows);
+}
+
+int CyGame::getNumHudPriority() const
+{
+	return WtpHudMessages::getNumPriority();
+}
+
+int CyGame::getNumHudPriorityPrevious() const
+{
+	return WtpHudMessages::getNumPriorityPrevious();
+}
+
+int CyGame::getNumHudMessagesPrevious() const
+{
+	return WtpHudMessages::getNumPrevious();
+}
+std::wstring CyGame::getHudMessagePreviousText(int i) const
+{
+	return std::wstring(WtpHudMessages::getPreviousText(i).GetCString());
+}
+int CyGame::getHudMessagePreviousX(int i) const
+{
+	return WtpHudMessages::getPreviousX(i);
+}
+int CyGame::getHudMessagePreviousY(int i) const
+{
+	return WtpHudMessages::getPreviousY(i);
+}
+
+
+
+
+
+void CyGame::openDomesticMarket(int iCityID) const
+{
+	CvCity* pCity = GET_PLAYER(GC.getGameINLINE().getActivePlayer()).getCity(iCityID);
+	if (pCity != NULL)
+	{
+		CvPopupInfo* pInfo = new CvPopupInfo(BUTTONPOPUP_DOMESTIC_MARKET, iCityID);
+		gDLL->getInterfaceIFace()->addPopup(pInfo, NO_PLAYER, true);
+	}
+}
+
 uint CyGame::getNumReplayMessages() const
 {
 	return (NULL != m_pGame ? m_pGame->getNumReplayMessages() : 0);
@@ -835,3 +1117,194 @@ bool CyGame::isChurchPlayer(int /*PlayerTypes*/ ePlayer)
 	return (NULL != m_pGame ? m_pGame->isChurchPlayer((PlayerTypes) ePlayer) : false);
 }
 // R&R, ray, the Church - END
+
+// WTP: the mouse wheel for the python windows (import / export, amount dialog, nested tooltips): the window procedure of the game window is replaced while the window is open,
+// the wheel messages are counted (and not passed on: the map does not zoom), everything else goes to the original procedure
+#ifndef WM_MOUSEWHEEL
+#define WM_MOUSEWHEEL 0x020A
+#endif
+#ifndef WHEEL_DELTA
+#define WHEEL_DELTA 120
+#endif
+static HWND s_hWheelWnd = NULL;
+static WNDPROC s_pOldWheelProc = NULL;
+static LONG s_iWheelDelta = 0;
+
+static LRESULT CALLBACK wtpWheelProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
+{
+	if (uMsg == WM_MOUSEWHEEL)
+	{
+		s_iWheelDelta += (short)HIWORD(wParam);
+		return 0;
+	}
+	return CallWindowProc(s_pOldWheelProc, hWnd, uMsg, wParam, lParam);
+}
+
+void CyGame::setWheelCapture(bool bOn) const
+{
+	if (bOn)
+	{
+		if (s_hWheelWnd != NULL)
+		{
+			return;
+		}
+		HWND hWnd = GetForegroundWindow();
+		DWORD iProcess = 0;
+		if (hWnd == NULL || GetWindowThreadProcessId(hWnd, &iProcess) == 0 || iProcess != GetCurrentProcessId())
+		{
+			return;
+		}
+		s_iWheelDelta = 0;
+		s_pOldWheelProc = (WNDPROC)SetWindowLong(hWnd, GWL_WNDPROC, (LONG)wtpWheelProc);
+		if (s_pOldWheelProc != NULL)
+		{
+			s_hWheelWnd = hWnd;
+		}
+	}
+	else if (s_hWheelWnd != NULL)
+	{
+		// (only given back if nobody else has replaced the procedure meanwhile)
+		if ((WNDPROC)GetWindowLong(s_hWheelWnd, GWL_WNDPROC) == wtpWheelProc)
+		{
+			SetWindowLong(s_hWheelWnd, GWL_WNDPROC, (LONG)s_pOldWheelProc);
+		}
+		s_hWheelWnd = NULL;
+		s_pOldWheelProc = NULL;
+		s_iWheelDelta = 0;
+	}
+}
+
+int CyGame::takeWheelNotches() const
+{
+	const int iNotches = s_iWheelDelta / WHEEL_DELTA;
+	s_iWheelDelta -= iNotches * WHEEL_DELTA;
+	return iNotches;
+}
+
+bool CyGame::isCtrlKeyPressed() const
+{
+	return (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+}
+
+bool CyGame::isShiftKeyPressed() const
+{
+	return (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+}
+
+// WTP: the mouse position in the game window (the window is moved with the mouse)
+static bool wtpGetCursor(POINT& pt)
+{
+	if (!GetCursorPos(&pt)) return false;
+	HWND hWnd = GetForegroundWindow();
+	if (hWnd == NULL || !ScreenToClient(hWnd, &pt)) return false;
+	return true;
+}
+
+int CyGame::getCursorClientX() const
+{
+	POINT pt;
+	return wtpGetCursor(pt) ? (int)pt.x : -1;
+}
+
+int CyGame::getCursorClientY() const
+{
+	POINT pt;
+	return wtpGetCursor(pt) ? (int)pt.y : -1;
+}
+
+
+
+
+
+
+// WTP: the amount dialog (python, CvYieldAmountScreen) replaces the spin box popup of the transfer with the shift key: the same actions
+// as CvDLLButtonPopup::handleSelectYieldAmountPopup (iData3: the command, or the player action in Europe / Africa / Port Royal)
+void CyGame::sendYieldTransfer(int iUnitID, int iData3, int iYield, int iAmount, bool bPlayerAction) const
+{
+	const PlayerTypes ePlayer = GC.getGameINLINE().getActivePlayer();
+	if (ePlayer == NO_PLAYER || iAmount <= 0 || iYield < 0 || iYield >= NUM_YIELD_TYPES)
+	{
+		return;
+	}
+	if (GET_PLAYER(ePlayer).getUnit(iUnitID) == NULL)
+	{
+		return;
+	}
+	if (bPlayerAction)
+	{
+		gDLL->sendPlayerAction(ePlayer, (PlayerActionTypes)iData3, iYield, iAmount, iUnitID);
+	}
+	else
+	{
+		gDLL->sendDoCommand(iUnitID, (CommandTypes)iData3, iYield, iAmount, false);
+	}
+}
+
+// WTP: an arrow key is down (0: left, 1: right, 2: up, 3: down), asked directly from the keyboard: the harbor screens do not pass the
+// arrow keys on to the key event of the game, the amount dialog is moved with them
+bool CyGame::isArrowKeyPressed(int iDir) const
+{
+	static const int aiKeys[4] = { VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN };
+	if (iDir < 0 || iDir > 3)
+	{
+		return false;
+	}
+	HWND hWnd = GetForegroundWindow();
+	DWORD iProcess = 0;
+	if (hWnd == NULL || GetWindowThreadProcessId(hWnd, &iProcess) == 0 || iProcess != GetCurrentProcessId())
+	{
+		return false;
+	}
+	return (GetAsyncKeyState(aiKeys[iDir]) & 0x8000) != 0;
+}
+
+// WTP: a key is down (Windows virtual key code), asked directly from the keyboard: the harbor screens send a key as
+// NOTIFY_CHARACTER again in every frame while it is held, the amount dialog counts a press only once until it is released
+bool CyGame::isVirtualKeyPressed(int iVirtualKey) const
+{
+	if (iVirtualKey <= 0 || iVirtualKey > 0xFE)
+	{
+		return false;
+	}
+	HWND hWnd = GetForegroundWindow();
+	DWORD iProcess = 0;
+	if (hWnd == NULL || GetWindowThreadProcessId(hWnd, &iProcess) == 0 || iProcess != GetCurrentProcessId())
+	{
+		return false;
+	}
+	return (GetAsyncKeyState(iVirtualKey) & 0x8000) != 0;
+}
+
+// WTP: the amount of goods of a diplomacy deal (the same as CvDLLButtonPopup::handleSelectYieldAmountPopup does)
+void CyGame::sendDiploYieldAmount(int iYield, int iAmount, int iFromPlayer) const
+{
+	const PlayerTypes ePlayer = GC.getGameINLINE().getActivePlayer();
+	if (ePlayer == NO_PLAYER || iAmount <= 0 || iYield < 0 || iYield >= NUM_YIELD_TYPES || iFromPlayer < 0 || iFromPlayer >= MAX_PLAYERS)
+	{
+		return;
+	}
+	gDLL->sendPlayerAction(ePlayer, PLAYER_ACTION_SET_DIPLO_YIELD_AMOUNT, iYield, iAmount, iFromPlayer);
+	gDLL->updateDiplomacyAttitude(true);
+}
+
+
+
+// WTP: diplomacy screen, option "where is their nearest settlement?" (CvDiplomacy.py): is there a settlement to name, and the message with it
+extern bool wtpDiplomacyPlaceAvailable(int iPlayer);
+extern void wtpDiplomacyShowPlace(int iPlayer);
+extern void wtpDiplomacyShowEnemy(int iEnemyTeam);
+
+bool CyGame::diplomacyPlaceAvailable(int iPlayer) const
+{
+	return wtpDiplomacyPlaceAvailable(iPlayer);
+}
+
+void CyGame::diplomacyShowPlace(int iPlayer) const
+{
+	wtpDiplomacyShowPlace(iPlayer);
+}
+
+void CyGame::diplomacyShowEnemy(int iEnemyTeam) const
+{
+	wtpDiplomacyShowEnemy(iEnemyTeam);
+}

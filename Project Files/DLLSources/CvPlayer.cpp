@@ -609,7 +609,7 @@ int CvPlayer::startingPlotRange() const
 
 	// PatchMod: Spread out start locs START
 	iRange = (GC.getMap().maxStepDistance() + 60);
-//	iRange = (GC.getMapINLINE().maxStepDistance() + 40);
+//	iRange = (GC.getMap().maxStepDistance() + 40);
 	// PatchMod: Spread out start locs END
 
 	iRange *= GLOBAL_DEFINE_STARTING_DISTANCE_PERCENT;
@@ -1102,7 +1102,7 @@ void CvPlayer::acquireCity(CvCity* pOldCity, bool bConquest, bool bTrade)
 		iCaptureGold = (int)lCaptureGold;
 	}
 
-	changeGold(iCaptureGold);
+	{ WtpLedgerScope kLedger(WTP_LEDGER_TREASURE, -1, -1, pOldCity->getOwnerINLINE()); changeGold(iCaptureGold); } // WTP: the ledger of the treasury (the owner of the captured colony: eOldOwner is set only further below)
 
 	pabHasRealBuilding = new bool[GC.getNumBuildingInfos()];
 	paiBuildingOriginalOwner = new int[GC.getNumBuildingInfos()];
@@ -1216,6 +1216,7 @@ void CvPlayer::acquireCity(CvCity* pOldCity, bool bConquest, bool bTrade)
 	pNewCity = initCity(pCityPlot->coord(), !bConquest);
 
 	FAssertMsg(pNewCity != NULL, "NewCity is not assigned a valid value");
+	CvPlayerAI::AI_wtpNoteCityEvent(getID(), 1); // WTP: log of the settlement brake (city gained by conquest or trade; the old city goes with kill())
 
 	pNewCity->setPreviousOwner(eOldOwner);
 	pNewCity->setOriginalOwner(eOriginalOwner);
@@ -1639,7 +1640,7 @@ bool CvPlayer::initEuropeSettler(bool bPayEquipment)
 		// if it does not have the money it does not get the Settler in Europe and returns false
 		if(getGold() >= iEquipmentCosts)
 		{
-			changeGold(-iEquipmentCosts);
+			{ WtpLedgerScope kLedger(WTP_LEDGER_TRAINING, -1, -1, getParent()); changeGold(-iEquipmentCosts); } // WTP: the ledger of the treasury
 			UnitTypes eUnit = GC.getCivilizationInfo(getCivilizationType()).getCivilizationUnits(GLOBAL_DEFINE_DEFAULT_POPULATION_UNIT);
 			CvUnit* pUnit = initUnit(eUnit, eSettlerProfession, Coordinates::invalidCoord(), UNITAI_SETTLER, NO_DIRECTION);
 			unloadUnitToEurope(pUnit);
@@ -1928,6 +1929,11 @@ bool CvPlayer::isHuman() const
 	return m_bHuman;
 }
 
+bool CvPlayer::isHumanOrAutoplay() const
+{
+	return m_bHuman || m_bDisableHuman;
+}
+
 void CvPlayer::updateHuman()
 {
 	if (getID() == NO_PLAYER)
@@ -2183,6 +2189,8 @@ char const* CvPlayer::getUnitButton(UnitTypes eUnit) const
 
 void CvPlayer::doTurn()
 {
+	WtpTiming::Scope wtpTimer(WtpTiming::SLOT_PLAYER_DOTURN);
+	WtpTiming::PlayerScope wtpPlayerTimer(WtpTiming::PS_DOTURN, (int)getID());
 #ifdef PROFILING_ENABLED
 	Profiler profileSession(isNative() ? "CvPlayer::doTurn (native)" : "CvPlayer::doTurn");
 #endif
@@ -2207,6 +2215,11 @@ void CvPlayer::doTurn()
 	doEra();
 
 	EXTRA_POWER_CHECK
+
+	rollTransportLossStats(); // WTP: statistics of the lost transports
+	rollGoldHistory(); // WTP: the treasury for the curve of the window of the markets
+	rollLedger(); // WTP: the ledger of the treasury (window "Balance")
+	recordGrowthStats(); // WTP: growth and production history
 
 	doUpdateCacheOnTurn();
 
@@ -2343,7 +2356,8 @@ void CvPlayer::doTurn()
 
 	// WTP (user 2026-10-27): the military upkeep is paid with the income of the colonies (domestic market) of this turn
 	doGold();
-
+	purgeExpertQueue(); // expert queue: drop entries for colonies that were lost
+	doExpertQueueEuropeTurn(); // expert queue: buy in Europe, board ships there, send an automated transport
 	// R&R, Little Extra Native Income, ray START
 	if (isNative())
 	{
@@ -2368,7 +2382,9 @@ void CvPlayer::doTurn()
 	EXTRA_POWER_CHECK
 
 	verifyCivics();
-	if (isEurope()) {
+	// WTP: a European player without a colony (alive, but no colonial player has it as parent, e.g. in a hotseat game whose players were
+	// changed at the start) has nobody to tax and nobody who trades with it: no prices and no tax raises for it (they use the colony player)
+	if (isEurope() && getColonyPlayer() != NULL) {
 		doPrices();
 		doAfricaPrices(); // R&R, ray, Africa
 		doPortRoyalPrices(); // R&R, ray, Port Royal
@@ -2458,15 +2474,19 @@ void CvPlayer::NBMOD_DecreaseMaxTaxRate()
         m_iMaxTaxRate = GC.getMIN_TAX_RATE();
     }
 
-//NEUER CODE von RAY
-	// ist die max_Steuerrate < aktueler_Steuerrate, wird die max_Steuerrate wieder auf aktueler_Steuerrate hochgesetzt
-	if (m_iMaxTaxRate < getTaxRate())
-	{
-		m_iMaxTaxRate = getTaxRate();
-	}
-//Ende NEUER CODE von RAY
+	// WTP: the maximum tax rate may fall below the tax rate that is paid now (it was set back up to the paid rate before, so paying the
+	// maximum made meeting the king's demand change nothing). The king raises no tax while the paid rate is at or above the maximum
+	// (getTaxRaiseChance, NBMOD_GetNewTaxRate); the paid rate falls only through an event that lowers it.
 
     return ;
+}
+
+// WTP: change the maximum tax rate by an arbitrary amount (events); returns the change that was really applied
+int CvPlayer::NBMOD_ChangeMaxTaxRate(int iChange)
+{
+	const int iOld = m_iMaxTaxRate;
+	m_iMaxTaxRate = std::max(GC.getMIN_TAX_RATE(), std::min(GC.getMAX_TAX_RATE(), m_iMaxTaxRate + iChange));
+	return m_iMaxTaxRate - iOld;
 }
 
 /***************************************************************************/
@@ -2504,6 +2524,7 @@ int CvPlayer::NBMOD_GetNewTaxRate(int iWantedTax) const
 
 void CvPlayer::doTurnUnits()
 {
+	WtpTiming::Scope wtpTimer(WtpTiming::SLOT_PLAYER_DOTURNUNITS);
 	PROFILE_FUNC();
 
 	CvSelectionGroup* pLoopSelectionGroup;
@@ -2852,6 +2873,12 @@ int CvPlayer::calculateScore(bool bFinal, bool bVictory) const
 		kGame.getMaxFather(), iSCORE_FATHER_FACTOR, true, bFinal, bVictory);
 
 	int iTotal = iPopulationScore + iLandScore + iFatherScore;
+
+	// WTP: natives get only half the points for population and land
+	if (isNative())
+	{
+		iTotal -= (iPopulationScore + iLandScore) / 2;
+	}
 
 	if (is(CIV_CATEGORY_COLONIAL))
 	{
@@ -3269,10 +3296,10 @@ CvCity* CvPlayer::buyUnitFromPlayer(PlayerTypes eSellingPlayer, UnitTypes eUnitT
 			}
 
 			//pay
-			changeGold(-iPriceToPay);
+			{ WtpLedgerScope kLedger(WTP_LEDGER_UNITS, -1, -1, eSellingPlayer); changeGold(-iPriceToPay); } // WTP: the ledger of the treasury
 			if(bReceivePrice)
 			{
-				kSellingPlayer.changeGold(iPriceToPay);
+				{ WtpLedgerScope kLedger(WTP_LEDGER_UNITS, -1, -1, getID()); kSellingPlayer.changeGold(iPriceToPay); } // WTP: the ledger of the treasury
 			}
 
 			//add message if requested
@@ -3405,13 +3432,15 @@ void CvPlayer::handleDiploEvent(DiploEventTypes eDiploEvent, PlayerTypes ePlayer
 	case DIPLOEVENT_REFUSE_TAX_RATE:
 		{
 			AI_changeMemoryCount(ePlayer, MEMORY_REFUSED_TAX, 1);
-			CvPlayer& kPlayer = *getColonyPlayer();
+			// WTP: the REFUSING player, not the singular registered colony of this king - with two colonies of the same civ under one king
+			// these can differ (per-colony taxes: StaticShielding/Mod, commit b4daa44)
+			CvPlayer& kPlayer = GET_PLAYER(ePlayer);
 			YieldTypes eYield = (YieldTypes) iData1;
 			kPlayer.setYieldEuropeTradable(eYield, false);
 			// R&R, ray, Improvements to Tax Mechanism - START
-			setYieldScoreTotal(eYield, 0);// R&R, vetiarvind, price dependent tax rate change
+			kPlayer.setYieldScoreTotal(eYield, 0);// R&R, vetiarvind, price dependent tax rate change
 
-			wipeRoyalYieldScore();
+			kPlayer.wipeColonialYieldScore();
 
 			// R&R, ray, Improvements to Tax Mechanism - END
 			CvCity* pCity = kPlayer.getCity(iData2);
@@ -3425,7 +3454,7 @@ void CvPlayer::handleDiploEvent(DiploEventTypes eDiploEvent, PlayerTypes ePlayer
 		break;
 
 	case DIPLOEVENT_ACCEPT_KING_GOLD:
-		GET_PLAYER(ePlayer).changeGold(-iData1);
+		{ WtpLedgerScope kLedger(WTP_LEDGER_DEMANDS, -1, -1, getID()); GET_PLAYER(ePlayer).changeGold(-iData1); } // WTP: the ledger of the treasury
 		GET_PLAYER(ePlayer).doREFReduction(iData1);
 		/** NBMOD TAX **/
 		GET_PLAYER(ePlayer).NBMOD_DecreaseMaxTaxRate();
@@ -3535,9 +3564,9 @@ void CvPlayer::handleDiploEvent(DiploEventTypes eDiploEvent, PlayerTypes ePlayer
 					}
 					FAssert(pSlaveUnit != NULL);
 					//pay the king
-					changeGold(pricetopay);
+					{ WtpLedgerScope kLedger(WTP_LEDGER_UNITS, -1, -1, getID()); changeGold(pricetopay); } // WTP: the ledger of the treasury
 					AI_changeAttitudeExtra(ePlayer, 1);
-					kPlayer.changeGold(-pricetopay);
+					{ WtpLedgerScope kLedger(WTP_LEDGER_UNITS, -1, -1, getID()); kPlayer.changeGold(-pricetopay); } // WTP: the ledger of the treasury
 
 					CvWString szBuffer = gDLL->getText("TXT_KEY_BOUGHT_AFRICAN_SLAVE", locationToAppear->getNameKey());
 					gDLL->UI().addPlayerMessage(ePlayer, false, GC.getEVENT_MESSAGE_TIME(), szBuffer, pSlaveUnit, "AS2D_DEAL_CANCELLED", MESSAGE_TYPE_MINOR_EVENT, pSlaveUnit->getButton(), COLOR_WHITE, true, true);
@@ -3579,13 +3608,13 @@ void CvPlayer::handleDiploEvent(DiploEventTypes eDiploEvent, PlayerTypes ePlayer
 						pPrisonerUnit = kPlayer.initUnit(ePrisonerType, GC.getUnitInfo(ePrisonerType).getDefaultProfession(), locationToAppear->coord(), NO_UNITAI);
 					}
 					//pay the king
-					changeGold(pricetopay);
+					{ WtpLedgerScope kLedger(WTP_LEDGER_UNITS, -1, -1, getID()); changeGold(pricetopay); } // WTP: the ledger of the treasury
 					AI_changeAttitudeExtra(ePlayer, 1);
 					if (availableGold < pricetopay)
 					{
 						pricetopay = availableGold;
 					}
-					kPlayer.changeGold(-pricetopay);
+					{ WtpLedgerScope kLedger(WTP_LEDGER_UNITS, -1, -1, getID()); kPlayer.changeGold(-pricetopay); } // WTP: the ledger of the treasury
 
 					CvWString szBuffer = gDLL->getText("TXT_KEY_BOUGHT_PRISONERS", locationToAppear->getNameKey());
 					gDLL->UI().addPlayerMessage(ePlayer, false, GC.getEVENT_MESSAGE_TIME(), szBuffer, pPrisonerUnit, "AS2D_DEAL_CANCELLED", MESSAGE_TYPE_MINOR_EVENT, pPrisonerUnit->getButton(), COLOR_WHITE, true, true);
@@ -3617,8 +3646,8 @@ void CvPlayer::handleDiploEvent(DiploEventTypes eDiploEvent, PlayerTypes ePlayer
 			if (availableGold >= pricetopay)
 			{
 				//pay the church
-				changeGold(pricetopay);
-				kPlayer.changeGold(-pricetopay);
+				{ WtpLedgerScope kLedger(WTP_LEDGER_DEMANDS, -1, -1, getID()); changeGold(pricetopay); } // WTP: the ledger of the treasury
+				{ WtpLedgerScope kLedger(WTP_LEDGER_DEMANDS, -1, -1, getID()); kPlayer.changeGold(-pricetopay); } // WTP: the ledger of the treasury
 
 				int iLoop;
 				CvCity* pCity = kPlayer.firstCity(&iLoop);
@@ -3798,8 +3827,8 @@ void CvPlayer::handleDiploEvent(DiploEventTypes eDiploEvent, PlayerTypes ePlayer
 			if (kPlayer.getGold() >= pricetopay)
 			{
 				//pay the church
-				changeGold(pricetopay);
-				kPlayer.changeGold(-pricetopay);
+				{ WtpLedgerScope kLedger(WTP_LEDGER_DEMANDS, -1, -1, getID()); changeGold(pricetopay); } // WTP: the ledger of the treasury
+				{ WtpLedgerScope kLedger(WTP_LEDGER_DEMANDS, -1, -1, getID()); kPlayer.changeGold(-pricetopay); } // WTP: the ledger of the treasury
 
 				//increase counter that affects price for church favour
 				kPlayer.increaseNumChurchFavoursReceived();
@@ -4037,24 +4066,31 @@ void CvPlayer::handleDiploEvent(DiploEventTypes eDiploEvent, PlayerTypes ePlayer
 			int iGunsNeededToPayNatives = GC.getDefineINT("WEAPONS_DEMANDED_COLONIES_AND_NATIVE_ALLIES_WAR") * gamespeedMod / 100;
 			int iHorsesNeededToPayNatives = GC.getDefineINT("HORSES_DEMANDED_COLONIES_AND_NATIVE_ALLIES_WAR") * gamespeedMod / 100;
 
-			// add the guns and horses to the Native Capitol
-			int iLoop;
-			CvCity* pNativeAllyCapitolCity = firstCity(&iLoop);
-			if (pNativeAllyCapitolCity != NULL)
-			{
-				pNativeAllyCapitolCity->changeYieldStored(YIELD_MUSKETS, iGunsNeededToPayNatives);
-				pNativeAllyCapitolCity->changeYieldStored(YIELD_HORSES, iHorsesNeededToPayNatives);
-			}
-
-			// of course also remove them from our own capitol
+			// WTP: the guns and horses go from the own capitol to the capitol of the native ally. The offer checked the stock, but the answer
+			// can come later (the goods may be gone by then): only what the own capitol still has is paid. (Before, the limit was taken from the
+			// stock of the native capitol after it had got the goods, so the own capitol could get a negative stock.)
 			int iLoop2;
 			CvCity* pOurOwnCapitolCity = HumanPlayer.firstCity(&iLoop2);
 			if (pOurOwnCapitolCity != NULL)
 			{
-				// to be save and prevent negative values
-				iGunsNeededToPayNatives = std::min(iGunsNeededToPayNatives, pNativeAllyCapitolCity->getYieldStored(YIELD_MUSKETS));
-				iHorsesNeededToPayNatives = std::min(iHorsesNeededToPayNatives, pNativeAllyCapitolCity->getYieldStored(YIELD_HORSES));
+				iGunsNeededToPayNatives = std::max(0, std::min(iGunsNeededToPayNatives, pOurOwnCapitolCity->getYieldStored(YIELD_MUSKETS)));
+				iHorsesNeededToPayNatives = std::max(0, std::min(iHorsesNeededToPayNatives, pOurOwnCapitolCity->getYieldStored(YIELD_HORSES)));
+			}
+			else
+			{
+				iGunsNeededToPayNatives = 0;
+				iHorsesNeededToPayNatives = 0;
+			}
 
+			// add the guns and horses to the Native Capitol
+			int iLoop;
+			CvCity* pNativeAllyCapitolCity = firstCity(&iLoop);
+			if (pNativeAllyCapitolCity != NULL && pOurOwnCapitolCity != NULL)
+			{
+				pNativeAllyCapitolCity->changeYieldStored(YIELD_MUSKETS, iGunsNeededToPayNatives);
+				pNativeAllyCapitolCity->changeYieldStored(YIELD_HORSES, iHorsesNeededToPayNatives);
+
+				// of course also remove them from our own capitol
 				pOurOwnCapitolCity->changeYieldStored(YIELD_MUSKETS, -iGunsNeededToPayNatives);
 				pOurOwnCapitolCity->changeYieldStored(YIELD_HORSES, -iHorsesNeededToPayNatives);
 			}
@@ -4197,11 +4233,11 @@ void CvPlayer::handleDiploEvent(DiploEventTypes eDiploEvent, PlayerTypes ePlayer
 			int availableGold = kPlayer.getGold();
 			if (availableGold >= pricetopay)
 			{
-				kPlayer.changeGold(-pricetopay);
+				{ WtpLedgerScope kLedger(WTP_LEDGER_DEMANDS, -1, -1, getID()); kPlayer.changeGold(-pricetopay); } // WTP: the ledger of the treasury
 			}
 			else
 			{
-				kPlayer.changeGold(-availableGold);
+				{ WtpLedgerScope kLedger(WTP_LEDGER_DEMANDS, -1, -1, getID()); kPlayer.changeGold(-availableGold); } // WTP: the ledger of the treasury
 			}
 		}
 		break;
@@ -4293,7 +4329,7 @@ void CvPlayer::handleDiploEvent(DiploEventTypes eDiploEvent, PlayerTypes ePlayer
 				int currentmaxtax = kPlayer.NBMOD_GetMaxTaxRate();
 
 				int absolutMinTaxrate = GC.getMIN_TAX_RATE();
-				while ((currentmaxtax - maxtaxdecrease) < kPlayer.NBMOD_GetMaxTaxRate() && kPlayer.NBMOD_GetMaxTaxRate() > absolutMinTaxrate && kPlayer.getTaxRate() < kPlayer.NBMOD_GetMaxTaxRate() )
+				while ((currentmaxtax - maxtaxdecrease) < kPlayer.NBMOD_GetMaxTaxRate() && kPlayer.NBMOD_GetMaxTaxRate() > absolutMinTaxrate)
 				{
 					kPlayer.NBMOD_DecreaseMaxTaxRate();
 				}
@@ -4409,8 +4445,8 @@ void CvPlayer::handleDiploEvent(DiploEventTypes eDiploEvent, PlayerTypes ePlayer
 						gDLL->getEventReporterIFace()->emmigrantAtDocks(ePlayer, pUnit->getID());
 					}
 
-					changeGold(priceStealingImmigrant); // pay parent
-					kPlayer.changeGold(-priceStealingImmigrant); // substract gold from human player
+					{ WtpLedgerScope kLedger(WTP_LEDGER_UNITS, -1, -1, getID()); changeGold(priceStealingImmigrant); } // WTP: the ledger of the treasury - pay parent
+					{ WtpLedgerScope kLedger(WTP_LEDGER_UNITS, -1, -1, getID()); kPlayer.changeGold(-priceStealingImmigrant); } // WTP: the ledger of the treasury - substract gold from human player
 
 					// chance that victim notices and gets angry
 					int randForVictimNoticing = GC.getGameINLINE().getSorenRandNum(3, "Stealing Immigrant noticed");
@@ -4485,11 +4521,11 @@ void CvPlayer::handleDiploEvent(DiploEventTypes eDiploEvent, PlayerTypes ePlayer
 				// just for safety - do not know if an event might mess with the Gold stack in between
 				if (kPlayer.getGold() > iGoldModifiedByAttitude)
 				{
-					kPlayer.changeGold(-iGoldModifiedByAttitude);
+					{ WtpLedgerScope kLedger(WTP_LEDGER_DEMANDS, -1, -1, getID()); kPlayer.changeGold(-iGoldModifiedByAttitude); } // WTP: the ledger of the treasury
 				}
 				else
 				{
-					kPlayer.changeGold(-getGold());
+					{ WtpLedgerScope kLedger(WTP_LEDGER_DEMANDS, -1, -1, getID()); kPlayer.changeGold(-getGold()); } // WTP: the ledger of the treasury
 				}
 			}
 
@@ -4617,7 +4653,7 @@ void CvPlayer::handleDiploEvent(DiploEventTypes eDiploEvent, PlayerTypes ePlayer
 						if (kPlayer.getGold() >= priceToPay)
 						{
 							// European pays gold amd receives goods
-							kPlayer.changeGold(-priceToPay);
+							{ WtpLedgerScope kLedger(WTP_LEDGER_NATIVES, (pOtherCity != NULL) ? pOtherCity->getID() : -1, yieldToTrade, getID()); kPlayer.changeGold(-priceToPay); } // WTP: the ledger of the treasury
 
 							// WTP, ray trying to fix negative storage bug - START
 							if (iAmountToTrade > 0)
@@ -4627,7 +4663,7 @@ void CvPlayer::handleDiploEvent(DiploEventTypes eDiploEvent, PlayerTypes ePlayer
 							 // WTP, ray trying to fix negative storage bug - END
 
 							// Native receives gold and looses goods
-							changeGold(priceToPay);
+							{ WtpLedgerScope kLedger(WTP_LEDGER_NATIVES, -1, yieldToTrade, getID()); changeGold(priceToPay); } // WTP: the ledger of the treasury
 							// bugfix start - Nightinggale
 							if (pHomeCity != NULL)
 							{
@@ -5706,7 +5742,7 @@ int CvPlayer::receiveGoody(CvPlot* pPlot, GoodyTypes eGoody, CvUnit* pUnit)
 
 		if (!bTreasure)
 		{
-			changeGold(iGold);
+			{ WtpLedgerScope kLedger(WTP_LEDGER_EVENTS); changeGold(iGold); } // WTP: the ledger of the treasury
 			szBuffer += gDLL->getText("TXT_KEY_MISC_RECEIVED_GOLD", iGold);
 		}
 	}
@@ -6356,6 +6392,7 @@ CvCity* CvPlayer::found(Coordinates foundCoord)
 
 	CvCity* pCity = initCity(foundCoord, true);
 	FAssertMsg(pCity != NULL, "City is not assigned a valid value");
+	CvPlayerAI::AI_wtpNoteCityEvent(getID(), 0); // WTP: log of the settlement brake (city founded)
 
 	// WTP: AI colonial players get a hardy pioneer once, when they found their first colony
 	if (pCity != NULL && !isHuman() && is(CIV_CATEGORY_COLONIAL) && getNumCities() == 1 && getCitiesLost() == 0)
@@ -6688,10 +6725,10 @@ int CvPlayer::getYieldProductionNeeded(UnitTypes eUnit, YieldTypes eYield) const
 
 	if (!isHuman() && !isNative())
 	{
-		iProductionNeeded *= GC.getHandicapInfo(GC.getGameINLINE().getHandicapType()).getAITrainPercent();
+		iProductionNeeded *= wtpAiBonusPercent(GC.getHandicapInfo(GC.getGameINLINE().getHandicapType()).getAITrainPercent(), WTP_AIBONUS_UNITS);
 		iProductionNeeded /= 100;
 
-		iProductionNeeded *= std::max(0, ((GC.getHandicapInfo(GC.getGameINLINE().getHandicapType()).getAIPerEraModifier() * getCurrentEra()) + 100));
+		iProductionNeeded *= std::max(0, ((wtpAiBonusEra(GC.getHandicapInfo(GC.getGameINLINE().getHandicapType()).getAIPerEraModifier(), WTP_AIBONUS_UNITS) * getCurrentEra()) + 100));
 		iProductionNeeded /= 100;
 	}
 
@@ -6734,10 +6771,10 @@ int CvPlayer::getYieldProductionNeeded(BuildingTypes eBuilding, YieldTypes eYiel
 
 	if (!isHuman())
 	{
-		iProductionNeeded *= GC.getHandicapInfo(GC.getGameINLINE().getHandicapType()).getAIConstructPercent();
+		iProductionNeeded *= wtpAiBonusPercent(GC.getHandicapInfo(GC.getGameINLINE().getHandicapType()).getAIConstructPercent(), WTP_AIBONUS_PRODUCTION);
 		iProductionNeeded /= 100;
 
-		iProductionNeeded *= std::max(0, ((GC.getHandicapInfo(GC.getGameINLINE().getHandicapType()).getAIPerEraModifier() * getCurrentEra()) + 100));
+		iProductionNeeded *= std::max(0, ((wtpAiBonusEra(GC.getHandicapInfo(GC.getGameINLINE().getHandicapType()).getAIPerEraModifier(), WTP_AIBONUS_PRODUCTION) * getCurrentEra()) + 100));
 		iProductionNeeded /= 100;
 	}
 
@@ -7433,6 +7470,18 @@ int CvPlayer::getBuildCost(const CvPlot* pPlot, BuildTypes eBuild) const
 	{
 		iCost = std::max(0, GC.getBuildInfo(eBuild).getCost());
 
+		// Canal chain cost escalation: each additional tile in the chain doubles the gold cost (capped at 4x)
+		if (GC.getBuildInfo(eBuild).getImprovement() != NO_IMPROVEMENT
+			&& GC.getImprovementInfo((ImprovementTypes)GC.getBuildInfo(eBuild).getImprovement()).isCanal())
+		{
+			int iChainSize = pPlot->countAdjacentConnectedCanals();
+			int iMultiplier = std::min(iChainSize, 2);
+			for (int i = 0; i < iMultiplier; ++i)
+			{
+				iCost *= 2;
+			}
+		}
+
 		for (int iTrait = 0; iTrait < GC.getNumTraitInfos(); ++iTrait)
 		{
 			TraitTypes eTrait = (TraitTypes) iTrait;
@@ -7676,7 +7725,8 @@ int CvPlayer::immigrationThreshold() const
 
 	if (!isHuman())
 	{
-		iThreshold *= GC.getHandicapInfo(GC.getGameINLINE().getHandicapType()).getAIGrowthPercent();
+		// WTP: the immigration threshold belongs to the growth group of the AI bonus brake (WtpTiming.h note 37)
+		iThreshold *= wtpAiBonusPercent(GC.getHandicapInfo(GC.getGameINLINE().getHandicapType()).getAIGrowthPercent(), WTP_AIBONUS_GROWTH);
 		iThreshold /= 100;
 	}
 
@@ -7857,9 +7907,11 @@ void CvPlayer::setGold(int iNewValue)
 void CvPlayer::changeGold(int iChange)
 {
 	setGold(getGold() + iChange);
+	noteLedger(iChange); // WTP: the ledger of the treasury (window "Balance")
 	if (iChange > 0)
 	{
 		GET_PLAYER(getID()).AI_changeTotalIncome(iChange);
+		wtpAiStatsIncome(getID(), 4, iChange); // WTP: all gold income, for WTP_AiStats.txt (log only)
 	}
 }
 
@@ -9014,7 +9066,12 @@ void CvPlayer::setTurnActive(bool bNewValue, bool bDoTurn)
 					gDLL->getInterfaceIFace()->setCycleSelectionCounter(1);
 				}
 
-				gDLL->getInterfaceIFace()->setDirty(SelectionCamera_DIRTY_BIT, true);
+				// WTP: not to the unit still selected from the last turn when a production choice waits: the production choice window
+				// takes the camera to its colony (it would be pulled back to the unit after it)
+				if (!wtpProductionChoicePending(getID()))
+				{
+					gDLL->getInterfaceIFace()->setDirty(SelectionCamera_DIRTY_BIT, true);
+				}
 			}
 		}
 		else
@@ -9035,6 +9092,9 @@ void CvPlayer::setTurnActive(bool bNewValue, bool bDoTurn)
 				gDLL->getInterfaceIFace()->clearQueuedPopups();
 				gDLL->getInterfaceIFace()->flushTalkingHeadMessages();
 			}
+			// WTP: message panel: the messages of the next turn start here (for every player, not only the active one: in hotseat
+			// the turn of a player may end when another one is already active)
+			WtpHudMessages::clear(getID());
 
 			GC.getGameINLINE().changeNumGameTurnActive(-1);
 
@@ -11018,7 +11078,22 @@ void CvPlayer::deleteEventTriggered(int iID)
 
 void CvPlayer::addMessage(const CvTalkingHeadMessage& message)
 {
+	// WTP: memory: the game shows only the turn log of the active player, but it kept the messages of every player, also of the AI
+	// colonies, natives and kings, and the major events (founding fathers, captured colonies, ...) never expire: in a late game on a
+	// big map tens of thousands of messages (about half of the data of a savegame), most of them copies of the same message for up to
+	// 49 players. Only a player whose log can be shown keeps them (see isMessageLogKept)
+	if (!isMessageLogKept())
+	{
+		return;
+	}
 	m_listGameMessages.push_back(message);
+}
+
+// WTP: memory: the messages are kept for a human player (the slot, so also while the AI plays for him with AI autoplay) and, in debug
+// mode, for every player (the log of another player can be looked at there)
+bool CvPlayer::isMessageLogKept() const
+{
+	return GC.getInitCore().getHuman(getID()) || GC.getGameINLINE().isDebugMode();
 }
 
 
@@ -11036,6 +11111,16 @@ const CvMessageQueue& CvPlayer::getGameMessages() const
 
 void CvPlayer::expireMessages()
 {
+	if (!isMessageLogKept())
+	{
+		// WTP: memory: a savegame of an older version still has the messages of this player (see addMessage)
+		if (!m_listGameMessages.empty())
+		{
+			m_listGameMessages.clear();
+			gDLL->getInterfaceIFace()->dirtyTurnLog(getID());
+		}
+		return;
+	}
 	CvMessageQueue::iterator it = m_listGameMessages.begin();
 	bool bFoundExpired = false;
 	while(it != m_listGameMessages.end())
@@ -11520,6 +11605,10 @@ std::vector<CvTradeRoute*> CvPlayer::getViableTradeRoutesForUnit(const CvUnit& k
 		if (!pRoute)
 			continue;
 
+		// WTP: the colonies can restrict the import and export of a yield to land or to sea transports
+		if (!pRoute->isAllowedForDomain(kUnit.getDomainType()))
+			continue;
+
 		// Build key
 		IDInfo first, second;
 		canonicalizePair(pRoute->getSourceCity(), pRoute->getDestinationCity(), first, second);
@@ -11541,6 +11630,15 @@ std::vector<CvTradeRoute*> CvPlayer::getViableTradeRoutesForUnit(const CvUnit& k
 	}
 
 	const CvPlayer& kPlayer = *this;
+
+	// WTP: one path finder for all keys of this unit: it explores the map once (from the position of the unit) and every further route only continues the same
+	// search or reads the result that is there already. Before, each key made a new path finder and explored the map again (that was most of the time
+	// that the trade route manager and the domestic advisor needed for opening). The flags are the ones of CvUnit::canAssignTradeRoute.
+	KmodPathFinder sharedPf;
+	if (kUnit.getGroup() != NULL)
+	{
+		sharedPf.SetSettings(kUnit.getGroup(), MOVE_NO_ENEMY_TERRITORY);
+	}
 
 	// One expensive call per key:
 	// - city↔city: any route in bucket is fine (yield doesn’t affect viability)
@@ -11581,7 +11679,7 @@ std::vector<CvTradeRoute*> CvPlayer::getViableTradeRoutesForUnit(const CvUnit& k
 		}
 
 		// Single costly viability check for the whole bucket
-		if (kUnit.canAssignTradeRoute(repId, /*bReusePath*/ true))
+		if (kUnit.canAssignTradeRoute(repId, /*bReusePath*/ true, kUnit.getGroup() != NULL ? &sharedPf : NULL))
 		{
 			// Add all concrete routes for this key (filtered in Europe case)
 			for (size_t i = 0; i < emit.size(); ++i)
@@ -11670,8 +11768,12 @@ void CvPlayer::doGold()
 	// After a dismissal no unit may be armed as a soldier in the coming turn.
 	// WTP (user 2026-10-27): only when the gold falls short a second time within MILITARY_UPKEEP_GRACE_TURNS turns; the first time
 	// the player is warned and pays what he has
-	static const int MILITARY_UPKEEP_GRACE_TURNS = 30;
-	if (isHuman())
+	// (all values of the military upkeep are defines in GlobalDefinesAlt.xml, MILITARY_UPKEEP_*)
+	const int MILITARY_UPKEEP_GRACE_TURNS = GC.getDefineINT("MILITARY_UPKEEP_GRACE_TURNS");
+	const int iMaxDismissals = GC.getDefineINT("MILITARY_UPKEEP_MAX_DISMISSALS");
+	// WTP (user 2026-12-05): the colonial AI players pay the upkeep too (at the AI difficulty level), but they never dismiss units:
+	// short of gold they pay what they have
+	if (isPayingMilitaryUpkeep())
 	{
 		std::vector<std::pair<int, int> > aPaid;
 		getMilitaryUpkeepUnits(aPaid);
@@ -11685,16 +11787,18 @@ void CvPlayer::doGold()
 		if (iUpkeep > getGold())
 		{
 			const int iTurn = GC.getGameINLINE().getGameTurn();
-			bDismiss = m_iMilitaryShortTurn >= 0 && iTurn - m_iMilitaryShortTurn <= MILITARY_UPKEEP_GRACE_TURNS;
+			bDismiss = isHuman() && m_iMilitaryShortTurn >= 0 && iTurn - m_iMilitaryShortTurn <= MILITARY_UPKEEP_GRACE_TURNS;
 			m_iMilitaryShortTurn = iTurn;
-			if (!bDismiss)
+			if (!bDismiss && isHuman())
 			{
 				const CvWString szBuffer = gDLL->getText("TXT_KEY_MILITARY_UPKEEP_WARNING", iUpkeep, MILITARY_UPKEEP_GRACE_TURNS);
+				WtpHudMessages::setPriority(true); // WTP: shown at the top of the message panel
 				gDLL->UI().addPlayerMessage(getID(), true, GC.getEVENT_MESSAGE_TIME(), szBuffer, Coordinates::invalidCoord(), "AS2D_POSITIVE_DINK",
 					MESSAGE_TYPE_MAJOR_EVENT, NULL, COLOR_RED);
+				WtpHudMessages::setPriority(false);
 			}
 		}
-		for (int iDismissed = 0; bDismiss && iDismissed < 2 && iUpkeep > getGold(); ++iDismissed)
+		for (int iDismissed = 0; bDismiss && iDismissed < iMaxDismissals && iUpkeep > getGold(); ++iDismissed)
 		{
 			// candidates: 0 non-veteran soldiers, 1 veteran soldiers, 2 units that leave
 			std::vector<int> aiCandidates[3];
@@ -11734,8 +11838,13 @@ void CvPlayer::doGold()
 				break;
 			}
 			CvUnit* const pUnit = getUnit(aPaid[iChosen].second);
-			const CvWString szBuffer = gDLL->getText("TXT_KEY_MILITARY_UPKEEP_DISMISSED", pUnit->getName().GetCString());
-			gDLL->UI().addPlayerMessage(getID(), true, GC.getEVENT_MESSAGE_TIME(), szBuffer, "AS2D_POSITIVE_DINK", MESSAGE_TYPE_MAJOR_EVENT, pUnit->getButton(), COLOR_RED, pUnit->getX_INLINE(), pUnit->getY_INLINE());
+			if (isHuman())
+			{
+				const CvWString szBuffer = gDLL->getText("TXT_KEY_MILITARY_UPKEEP_DISMISSED", pUnit->getName().GetCString());
+				WtpHudMessages::setPriority(true); // WTP: shown at the top of the message panel
+				gDLL->UI().addPlayerMessage(getID(), true, GC.getEVENT_MESSAGE_TIME(), szBuffer, "AS2D_POSITIVE_DINK", MESSAGE_TYPE_MAJOR_EVENT, pUnit->getButton(), COLOR_RED, pUnit->getX_INLINE(), pUnit->getY_INLINE());
+				WtpHudMessages::setPriority(false);
+			}
 			if (pUnit->getProfession() != NO_PROFESSION)
 			{
 				// lays down the arms: back to a free colonist (the equipment stays in the colony if the unit is in one)
@@ -11751,12 +11860,47 @@ void CvPlayer::doGold()
 			m_iMilitaryDismissTurn = GC.getGameINLINE().getGameTurn() + 1;
 		}
 		iGoldChange -= std::min(iUpkeep, std::max(0, getGold()));
+		noteMilitaryUpkeep(std::min(iUpkeep, std::max(0, getGold())), (int)aPaid.size()); // WTP: statistics (the window of the markets)
+		if (gPlayerLogLevel >= 1 && !isHuman() && iUpkeep > 0)
+		{
+			logWTP(WTP_LOG_BUY, getID(), " WTP upkeep: Player %d (%S) turn %d military upkeep %d gold for %d units, paid %d (gold before %d)",
+				getID(), getCivilizationDescription(), GC.getGameINLINE().getGameTurn(), iUpkeep, (int)aPaid.size(), std::min(iUpkeep, std::max(0, getGold())), getGold());
+		}
 	}
 
 	FAssert(isHuman() || ((getGold() + iGoldChange) >= 0));
 
 	OOS_LOG("doGold", iGoldChange);
-	changeGold(iGoldChange);
+	{ WtpLedgerScope kLedger(WTP_LEDGER_UPKEEP); changeGold(iGoldChange); } // WTP: the ledger of the treasury
+}
+
+// WTP: a gold value of the military upkeep (define) scaled with the game speed in percent (MILITARY_UPKEEP_SPEED_*), 100 = unchanged
+static int WTP_getMilitaryUpkeepValue(const char* szDefine)
+{
+	const int iBase = GC.getDefineINT(szDefine);
+	const GameSpeedTypes eSpeed = GC.getGameINLINE().getGameSpeedType();
+	if (eSpeed == NO_GAMESPEED)
+	{
+		return iBase;
+	}
+	const char* szType = GC.getGameSpeedInfo(eSpeed).getType();
+	const char* szSpeedDefine = NULL;
+	if (strcmp(szType, "GAMESPEED_TAC_QUICK") == 0) szSpeedDefine = "MILITARY_UPKEEP_SPEED_QUICK";
+	else if (strcmp(szType, "GAMESPEED_TAC_EPIC") == 0) szSpeedDefine = "MILITARY_UPKEEP_SPEED_EPIC";
+	else if (strcmp(szType, "GAMESPEED_TAC_MARATHON") == 0) szSpeedDefine = "MILITARY_UPKEEP_SPEED_MARATHON";
+	else if (strcmp(szType, "GAMESPEED_TAC_NORMAL") == 0) szSpeedDefine = "MILITARY_UPKEEP_SPEED_NORMAL";
+	else if (strcmp(szType, "GAMESPEED_TAC_BUILDUP_MODE") == 0) szSpeedDefine = "MILITARY_UPKEEP_SPEED_BUILDUP";
+	if (szSpeedDefine == NULL)
+	{
+		return iBase;
+	}
+	const int iPercent = GC.getDefineINT(szSpeedDefine);
+	if (iBase <= 0)
+	{
+		return iBase;
+	}
+	// a paying unit never becomes free by the multiplier
+	return std::max(1, (iBase * iPercent + 50) / 100);
 }
 
 // WTP: the upkeep of a military unit per turn; iFreePool: the free units it may be one of (0: none, 1: land units, 2: warships)
@@ -11777,7 +11921,7 @@ int CvPlayer::getMilitaryUpkeepCost(const CvUnit& kUnit, int& iFreePool) const
 			return 0;
 		}
 		iFreePool = 2;
-		return kInfo.getTerrainImpassable(TERRAIN_SHALLOW_COAST) ? 100 : 50;
+		return kInfo.getTerrainImpassable(TERRAIN_SHALLOW_COAST) ? WTP_getMilitaryUpkeepValue("MILITARY_UPKEEP_BIG_SHIP") : WTP_getMilitaryUpkeepValue("MILITARY_UPKEEP_SMALL_SHIP");
 	}
 	if (kUnit.getDomainType() != DOMAIN_LAND)
 	{
@@ -11791,30 +11935,30 @@ int CvPlayer::getMilitaryUpkeepCost(const CvUnit& kUnit, int& iFreePool) const
 	if (eClass == UNITCLASS_RANGER || eClass == UNITCLASS_MILITIA)
 	{
 		iFreePool = 1;
-		return 40;
+		return WTP_getMilitaryUpkeepValue("MILITARY_UPKEEP_LIGHT");
 	}
 	if (eClass == UNITCLASS_CONQUISTADOR || eClass == UNITCLASS_MOUNTED_CONQUISTADOR)
 	{
 		iFreePool = 1;
-		return 60;
+		return WTP_getMilitaryUpkeepValue("MILITARY_UPKEEP_MEDIUM");
 	}
 	if (eClass == eSlaveHunter || eClass == eSlaveMaster)
 	{
 		iFreePool = 1;
-		return 40;
+		return WTP_getMilitaryUpkeepValue("MILITARY_UPKEEP_LIGHT");
 	}
 	if (eClass == UNITCLASS_NATIVE_MERC || eClass == eBuccanneer)
 	{
 		iFreePool = 1;
-		return 60;
+		return WTP_getMilitaryUpkeepValue("MILITARY_UPKEEP_MEDIUM");
 	}
 	if (eClass == UNITCLASS_CONTINENTAL_GUARD)
 	{
-		return 80;
+		return WTP_getMilitaryUpkeepValue("MILITARY_UPKEEP_HEAVY");
 	}
 	if (eClass == eHessian || eClass == UNITCLASS_MORTAR)
 	{
-		return 120;
+		return WTP_getMilitaryUpkeepValue("MILITARY_UPKEEP_ELITE");
 	}
 	return 0;
 }
@@ -11834,20 +11978,20 @@ int CvPlayer::getMilitaryProfessionUpkeep(ProfessionTypes eProfession, int& iFre
 	if (eProfession == eTownGuard || eProfession == eColonialMilitia)
 	{
 		iFreePool = 1;
-		return 40;
+		return WTP_getMilitaryUpkeepValue("MILITARY_UPKEEP_LIGHT");
 	}
 	if (eProfession == eDragoon)
 	{
 		iFreePool = 1;
-		return 80;
+		return WTP_getMilitaryUpkeepValue("MILITARY_UPKEEP_HEAVY");
 	}
 	if (eProfession == eLineInfantry || eProfession == eHeavyCavalry || eProfession == eLightArtillery)
 	{
-		return 80;
+		return WTP_getMilitaryUpkeepValue("MILITARY_UPKEEP_HEAVY");
 	}
 	if (eProfession == eHeavyArtillery)
 	{
-		return 120;
+		return WTP_getMilitaryUpkeepValue("MILITARY_UPKEEP_ELITE");
 	}
 	return 0;
 }
@@ -11861,15 +12005,17 @@ bool CvPlayer::isMilitaryEquipBlocked() const
 // WTP: 5 units are free, one more for each colony of size 5 and another one at size 20
 int CvPlayer::getMilitaryUpkeepFreeUnits() const
 {
-	int iFree = 5;
+	int iFree = GC.getDefineINT("MILITARY_UPKEEP_FREE_UNITS");
+	const int iSizeFirst = GC.getDefineINT("MILITARY_UPKEEP_FREE_COLONY_SIZE");
+	const int iSizeSecond = GC.getDefineINT("MILITARY_UPKEEP_FREE_COLONY_SIZE_BIG");
 	int iLoop;
 	for (const CvCity* pLoopCity = firstCity(&iLoop); pLoopCity != NULL; pLoopCity = nextCity(&iLoop))
 	{
-		if (pLoopCity->getPopulation() >= 5)
+		if (pLoopCity->getPopulation() >= iSizeFirst)
 		{
 			++iFree;
 		}
-		if (pLoopCity->getPopulation() >= 20)
+		if (pLoopCity->getPopulation() >= iSizeSecond)
 		{
 			++iFree;
 		}
@@ -11881,17 +12027,19 @@ int CvPlayer::getMilitaryUpkeepFreeUnits() const
 void CvPlayer::getMilitaryUpkeepUnits(std::vector<std::pair<int, int> >& aPaid) const
 {
 	aPaid.clear();
-	if (!isHuman())
+	if (!isPayingMilitaryUpkeep())
 	{
 		return;
 	}
 	std::vector<std::pair<int, int> > aFreeableLand;
 	std::vector<std::pair<int, int> > aFreeableSea;
+	// WTP (user 2026-12-05): the upkeep depends on the difficulty level (Revolutionary: full, Explorer and easier: half)
+	const int iHandicapPercent = std::max(0, GC.getHandicapInfo(getHandicapType()).getMilitaryUpkeepPercent());
 	int iLoop;
 	for (const CvUnit* pLoopUnit = firstUnit(&iLoop); pLoopUnit != NULL; pLoopUnit = nextUnit(&iLoop))
 	{
 		int iFreePool;
-		const int iCost = getMilitaryUpkeepCost(*pLoopUnit, iFreePool);
+		const int iCost = getMilitaryUpkeepCost(*pLoopUnit, iFreePool) * iHandicapPercent / 100;
 		if (iCost > 0)
 		{
 			(iFreePool == 1 ? aFreeableLand : (iFreePool == 2 ? aFreeableSea : aPaid)).push_back(std::make_pair(iCost, pLoopUnit->getID()));
@@ -11903,6 +12051,19 @@ void CvPlayer::getMilitaryUpkeepUnits(std::vector<std::pair<int, int> >& aPaid) 
 	std::sort(aFreeableSea.begin(), aFreeableSea.end());
 	const int iPaidSea = std::max(0, (int)aFreeableSea.size() - 1);
 	aPaid.insert(aPaid.end(), aFreeableSea.begin(), aFreeableSea.begin() + iPaidSea);
+}
+
+// WTP: the human player and the colonial AI players pay the military upkeep (not the natives, kings, the church or the animals)
+bool CvPlayer::isPayingMilitaryUpkeep() const
+{
+	return isHuman() || is(CIV_CATEGORY_COLONIAL);
+}
+
+int CvPlayer::getMilitaryUpkeepUnitCount() const
+{
+	std::vector<std::pair<int, int> > aPaid;
+	getMilitaryUpkeepUnits(aPaid);
+	return (int)aPaid.size();
 }
 
 int CvPlayer::getMilitaryUpkeep() const
@@ -14359,7 +14520,50 @@ void CvPlayer::showMissedMessages()
 		if (!msg.getShown())
 		{
 			msg.setShown(true);
-			gDLL->getInterfaceIFace()->showMessage(msg);
+			// WTP: the quest text (title + help with the race standings) is not shown in the game's own message area when the player has the
+			// message panel: the panel has the title as a priority message and the rest as its tooltip. The message stays in the list (the quest
+			// log and the turn log have it, refreshQuestMessages replaces it).
+			if (msg.getMessageType() == MESSAGE_TYPE_QUEST && WtpHudMessages::isPanelMessage(getID(), MESSAGE_TYPE_INFO))
+			{
+				const CvWString szQuest(msg.getDescription());
+				const size_t iBreak = szQuest.find(L'\n');
+				if (iBreak == CvWString::npos)
+				{
+					WtpHudMessages::addQuest(getID(), szQuest, CvWString());
+				}
+				else
+				{
+					WtpHudMessages::addQuest(getID(), szQuest.substr(0, iBreak), szQuest.substr(iBreak + 1));
+				}
+				++it;
+				continue;
+			}
+			// WTP: a message of the message panel (only logged, see CvDLLInterfaceIFaceBase::addPlayerMessage) is in the panel already:
+			// showMessage would put it into the game's own message area all the same (hotseat: all of them at once when the turn starts)
+			if (msg.getMessageType() == MESSAGE_TYPE_LOG_ONLY && msg.getLength() >= WTP_HUD_MESSAGE_LENGTH_BASE)
+			{
+				++it;
+				continue;
+			}
+			// WTP: a message that did not come through addPlayerMessage (the exe, CyInterface().addMessage of Python) goes to the message
+			// panel instead of the game's own message area (hotseat: all of them would pop up at once over the panel)
+			if (WtpHudMessages::isPanelMessage(getID(), msg.getMessageType()))
+			{
+				WtpHudMessages::add(getID(), CvWString(msg.getDescription()), msg.getX(), msg.getY());
+				if (GC.getDefineINT("MESSAGE_PANEL_HIDE_ENGINE_DISPLAY") != 0)
+				{
+					msg.setLength(WTP_HUD_MESSAGE_LENGTH_BASE + (int)msg.getMessageType());
+					msg.setMessageType(MESSAGE_TYPE_LOG_ONLY);
+				}
+				else
+				{
+					gDLL->getInterfaceIFace()->showMessage(msg);
+				}
+			}
+			else
+			{
+				gDLL->getInterfaceIFace()->showMessage(msg);
+			}
 		}
 		++it;
 	}
@@ -14620,6 +14824,22 @@ bool CvPlayer::isTriggerFired(EventTriggerTypes eEventTrigger) const
 	return (std::find(m_triggersFired.begin(), m_triggersFired.end(), eEventTrigger) != m_triggersFired.end());
 }
 
+// WTP: the player who wins a trade race (his event "..._DONE_x" is applied), as long as the quests of the other players are cleared by it:
+// their message "another colonial nation was the first ..." (expireEvent) then knows whose capital a click on it shows
+static PlayerTypes s_eTradeRaceWinner = NO_PLAYER;
+
+// WTP: is the type string one of a trade race (EVENTTRIGGER_/EVENT_<EUROPE|AFRICA|PORTROYAL>_TRADE_QUEST_<good>_<szEnd>)?
+static bool isTradeRaceType(const char* szType, const char* szEnd)
+{
+	if (szType == NULL || strstr(szType, "_TRADE_QUEST_") == NULL)
+	{
+		return false;
+	}
+	const size_t iLen = strlen(szType);
+	const size_t iEnd = strlen(szEnd);
+	return (iLen >= iEnd && strncmp(szType + iLen - iEnd, szEnd, iEnd) == 0);
+}
+
 void CvPlayer::resetEventOccured(EventTypes eEvent, bool bAnnounce)
 {
 	FAssert(eEvent >= 0 && eEvent < GC.getNumEventInfos());
@@ -14667,6 +14887,14 @@ void CvPlayer::refreshQuestMessages()
 		}
 
 		const CvWString szNew = szMessageBuffer.getCString();
+		{
+			// WTP: the turn in which the text of the quest changed (for the quest list of the message panel)
+			std::map<int, CvWString>::const_iterator itOld = m_mapQuestMessages.find(kTriggeredData.getID());
+			if (itOld != m_mapQuestMessages.end() && itOld->second != szNew)
+			{
+				m_mapQuestUpdateTurn[kTriggeredData.getID()] = GC.getGameINLINE().getGameTurn();
+			}
+		}
 		m_mapQuestMessages[kTriggeredData.getID()] = szNew;
 
 		gDLL->getInterfaceIFace()->addQuestMessage(getID(), szNew, kTriggeredData.getID());
@@ -14694,6 +14922,169 @@ void CvPlayer::refreshQuestMessages()
 	}
 
 	gDLL->getInterfaceIFace()->dirtyTurnLog(getID());
+}
+
+// WTP (user 2026-12-21): a quest of the kind "build N buildings" (its trigger of the end has the start quest as prerequisite event and a number of buildings of some
+// building classes): the trigger of its end, or NO_EVENTTRIGGER; the number of the buildings that the player has counts as the game itself counts it for the trigger
+// (the sum of getBuildingClassCount over the classes, see isEventTriggerPossible)
+static EventTriggerTypes getQuestBuildingTrigger(EventTypes eQuestEvent)
+{
+	static std::map<int, int> s_mapQuestBuildingTrigger;
+	std::map<int, int>::const_iterator it = s_mapQuestBuildingTrigger.find((int)eQuestEvent);
+	if (it != s_mapQuestBuildingTrigger.end())
+	{
+		return (EventTriggerTypes)it->second;
+	}
+	int iFound = (int)NO_EVENTTRIGGER;
+	for (int iTrigger = 0; iTrigger < GC.getNumEventTriggerInfos() && iFound == (int)NO_EVENTTRIGGER; ++iTrigger)
+	{
+		const CvEventTriggerInfo& kLoop = GC.getEventTriggerInfo((EventTriggerTypes)iTrigger);
+		if (kLoop.getNumBuildings() <= 0 || kLoop.getBuildingsRequired().getLength() <= 0)
+		{
+			continue;
+		}
+		const InfoArray<EventTypes>& aPrereq = kLoop.getPrereqEvents();
+		for (int i = 0; i < aPrereq.getLength(); ++i)
+		{
+			if (aPrereq.getEvent(i) == eQuestEvent)
+			{
+				iFound = iTrigger;
+				break;
+			}
+		}
+	}
+	s_mapQuestBuildingTrigger[(int)eQuestEvent] = iFound;
+	return (EventTriggerTypes)iFound;
+}
+
+// the last number of buildings that was shown per (player, quest): a change of it counts as a change of the quest (the turn of the last change in the list); not saved
+static std::map<std::pair<int, int>, int> s_mapQuestBuiltSeen;
+
+// WTP: the running quests (events with isQuest) for the quest list of the message panel (CvMainInterface.py): per line quest id, turn of the start, turn of the last change
+// of its text (the start turn if it did not change), the text with the current standings (made as refreshQuestMessages makes it; the lines of the text are
+// separated by the character 0x1f, the lines of the result by a line break; fifth field: the text of the popup of the quest). The change of the text is noticed here too, so the list is up to date during the turn
+CvWString CvPlayer::getQuestListData() const
+{
+	CvWString szResult;
+	CvPlayer* pThis = const_cast<CvPlayer*>(this);
+	const int iTurn = GC.getGameINLINE().getGameTurn();
+	for (CvEventMap::const_iterator it = m_mapEventsOccured.begin(); it != m_mapEventsOccured.end(); ++it)
+	{
+		const EventTypes eEvent = it->first;
+		EventTriggeredData kTriggeredData = it->second;
+		CvEventInfo& kEvent = GC.getEventInfo(eEvent);
+		if (!kEvent.isQuest())
+		{
+			continue;
+		}
+		CvWStringBuffer szMessageBuffer;
+		szMessageBuffer.append(kEvent.getDescription());
+		if (!isEmpty(kEvent.getPythonHelp()))
+		{
+			CvWString szHelp;
+			CyArgsList argsList;
+			argsList.add(gDLL->getPythonIFace()->makePythonObject(&kTriggeredData));
+			argsList.add(eEvent);
+			gDLL->getPythonIFace()->callFunction(PYRandomEventModule, kEvent.getPythonHelp(), argsList.makeFunctionArgs(), &szHelp);
+			szMessageBuffer.append(NEWLINE);
+			szMessageBuffer.append(szHelp);
+		}
+		CvWString szText = szMessageBuffer.getCString();
+		const int iId = kTriggeredData.getID();
+		std::map<int, CvWString>::const_iterator itOld = m_mapQuestMessages.find(iId);
+		if (itOld != m_mapQuestMessages.end() && itOld->second != szText)
+		{
+			pThis->m_mapQuestUpdateTurn[iId] = iTurn;
+			pThis->m_mapQuestMessages[iId] = szText;
+		}
+		int iUpdate = kTriggeredData.m_iTurn;
+		std::map<int, int>::const_iterator itUpdate = m_mapQuestUpdateTurn.find(iId);
+		if (itUpdate != m_mapQuestUpdateTurn.end())
+		{
+			iUpdate = itUpdate->second;
+		}
+		// (user 2026-12-21) a quest "build N buildings": the line "built so far: x of N" in yellow; a change of x is a change of the quest. The kind of the
+		// quest for the order of the list: 1 a trade race, 2 a building quest, 4 a special quest (see below), 0 the rest
+		const CvString szEventType = kEvent.getType();
+		int iKind = (szEventType.find("_TRADE_QUEST_") != CvString::npos && szEventType.find("_START") != CvString::npos) ? 1 : 0;
+		CvWString szBuiltLine;
+		const EventTriggerTypes eBuildTrigger = getQuestBuildingTrigger(eEvent);
+		if (eBuildTrigger != NO_EVENTTRIGGER)
+		{
+			const CvEventTriggerInfo& kBuild = GC.getEventTriggerInfo(eBuildTrigger);
+			int iBuilt = 0;
+			iKind = 2;
+			if (kBuild.unitTriggers().NumUnits > 0 && kBuild.unitTriggers().UnitsRequired.getLength() > 0)
+			{
+				// (user 2026-12-22) a quest with units (the six ships with hidden nationality: the buildings of its trigger are only the government building that
+				// any colony has): the units of the classes of the trigger are counted, as the trigger counts them (isTriggerPossible)
+				for (int i = 0; i < kBuild.unitTriggers().UnitsRequired.getLength(); ++i)
+				{
+					iBuilt += getUnitClassCount(kBuild.unitTriggers().UnitsRequired.getUnitClass(i));
+				}
+				szBuiltLine = CvWString(L"<color=255,255,0,255>") + gDLL->getText("TXT_KEY_WTP_QUEST_UNITS_PROGRESS", iBuilt, kBuild.unitTriggers().NumUnits) + CvWString(L"</color>");
+			}
+			else
+			{
+				for (int i = 0; i < kBuild.getBuildingsRequired().getLength(); ++i)
+				{
+					iBuilt += getBuildingClassCount(kBuild.getBuildingsRequired().getBuildingClass(i));
+				}
+				szBuiltLine = CvWString(L"<color=255,255,0,255>") + gDLL->getText("TXT_KEY_WTP_QUEST_BUILT_PROGRESS", iBuilt, kBuild.getNumBuildings()) + CvWString(L"</color>");
+			}
+			const std::pair<int, int> keyBuilt((int)getID(), iId);
+			std::map<std::pair<int, int>, int>::const_iterator itSeen = s_mapQuestBuiltSeen.find(keyBuilt);
+			if (itSeen != s_mapQuestBuiltSeen.end() && itSeen->second != iBuilt)
+			{
+				pThis->m_mapQuestUpdateTurn[iId] = iTurn;
+				iUpdate = iTurn;
+			}
+			s_mapQuestBuiltSeen[keyBuilt] = iBuilt;
+		}
+		// (user 2026-12-22) the special quests (the ones that run out after a short time: they have a check of expiry, like the ruins, the whaling trip, the
+		// monastery; and the quests of the seven cities of Cibola) are kind 4: the list shows them at the top, with a magenta title
+		if (!isEmpty(kEvent.getPythonExpireCheck()) || szEventType.find("CIBOLA") != CvString::npos)
+		{
+			iKind = 4;
+		}
+		for (size_t i = 0; i < szText.length(); ++i)
+		{
+			if (szText[i] == L'\n' || szText[i] == L'\r')
+			{
+				szText[i] = L'\x1f';
+			}
+		}
+		if (!szBuiltLine.empty())
+		{
+			szText += L"\x1f" + szBuiltLine;
+		}
+		if (!szResult.empty())
+		{
+			szResult += L"\n";
+		}
+		szResult += CvWString::format(L"%d\t%d\t%d\t", iId, kTriggeredData.m_iTurn, iUpdate);
+		szResult += szText;
+		// WTP (user 2026-12-19): fifth field: the original text of the quest, the one of its popup (kept in the triggered data and in the savegame);
+		// the quest list shows it as the help window of the entry (lines separated by the character 0x1f as above, no tabs)
+		CvWString szPopup = kTriggeredData.m_szText;
+		for (size_t i = 0; i < szPopup.length(); ++i)
+		{
+			if (szPopup[i] == L'\n' || szPopup[i] == L'\r')
+			{
+				szPopup[i] = L'\x1f';
+			}
+			else if (szPopup[i] == L'\t')
+			{
+				szPopup[i] = L' ';
+			}
+		}
+		if (!szBuiltLine.empty())
+		{
+			szPopup += L"\x1f" + szBuiltLine;
+		}
+		szResult += L"\t" + szPopup + CvWString::format(L"\t%d", iKind);
+	}
+	return szResult;
 }
 
 void CvPlayer::setEventOccured(EventTypes eEvent, const EventTriggeredData& kEventTriggered, bool bOthers)
@@ -14836,8 +15227,48 @@ void CvPlayer::setTriggerFired(const EventTriggeredData& kTriggeredData, bool bO
 	{
 		CvPlot* pPlot = coord.plot();
 
+		// WTP: the report that a native village is pressed by European neighbours (EVENTTRIGGER_PRESSED_NATIVE_VILLAGE): a click on its line in
+		// the message panel shows the village, not the city of the player the event was started from (that city is the plot of the event), and the
+		// world news of it are top priority messages in the yellow of the units
+		static const EventTriggerTypes ePressedVillageTrigger = (EventTriggerTypes)GC.getInfoTypeForString("EVENTTRIGGER_PRESSED_NATIVE_VILLAGE", true);
+		const bool bPressedVillage = (ePressedVillageTrigger != NO_EVENTTRIGGER && kTriggeredData.m_eTrigger == ePressedVillageTrigger);
+		Coordinates msgCoord = coord;
+		CvPlot* pMsgPlot = pPlot;
+		if (bPressedVillage && kTriggeredData.m_eOtherPlayer != NO_PLAYER && kTriggeredData.m_iOtherPlayerCityId >= 0)
+		{
+			const CvCity* pVillage = GET_PLAYER(kTriggeredData.m_eOtherPlayer).getCity(kTriggeredData.m_iOtherPlayerCityId);
+			if (pVillage != NULL)
+			{
+				msgCoord = pVillage->coord();
+				pMsgPlot = msgCoord.plot();
+			}
+		}
+
 		if (!kTriggeredData.m_szGlobalText.empty())
 		{
+			// the start of a trade race (EVENTTRIGGER_EUROPE_TRADE_QUEST_<good>_START): "The race to dominate the market ... has begun" is a top priority
+			// message (the words "race to dominate the market" are magenta in the texts themselves: COLOR_WTP_EVENT, the gold of the good stays); the
+			// player the trigger fired for has the text of his popup as tooltip
+			// and the end of it ("... we're now the top trader ..."): top priority as well; the other players get the capital of the winner (this player)
+			// as place of the message if their team has seen it
+			const bool bTradeRaceStart = isTradeRaceType(kTrigger.getType(), "_START");
+			const bool bTradeRaceDone = isTradeRaceType(kTrigger.getType(), "_DONE");
+			CvCity* pWinnerCapital = NULL;
+			if (bTradeRaceDone)
+			{
+				pWinnerCapital = getCapitalCity();
+				if (pWinnerCapital == NULL)
+				{
+					pWinnerCapital = getPrimaryCity();
+				}
+			}
+			// (the world news of the pressed village: yellow of the units, top priority)
+			CvWString szGlobalText = kTriggeredData.m_szGlobalText;
+			if (bPressedVillage)
+			{
+				szGlobalText = CvWString(L"<color=255,255,0,255>") + kTriggeredData.m_szGlobalText + CvWString(L"</color>");
+			}
+
 			for (int iPlayer = 0; iPlayer < MAX_PLAYERS; ++iPlayer)
 			{
 				CvPlayer& kLoopPlayer = GET_PLAYER((PlayerTypes)iPlayer);
@@ -14847,42 +15278,62 @@ void CvPlayer::setTriggerFired(const EventTriggeredData& kTriggeredData, bool bO
 					if (GET_TEAM(kLoopPlayer.getTeam()).isHasMet(getTeam()) && (NO_PLAYER == kTriggeredData.m_eOtherPlayer || GET_TEAM(GET_PLAYER(kTriggeredData.m_eOtherPlayer).getTeam()).isHasMet(getTeam())))
 					{
 						bool bShowPlot = kTrigger.isShowPlot();
+						Coordinates loopCoord = msgCoord;
+						CvPlot* pLoopPlot = pMsgPlot;
+						if (pWinnerCapital != NULL && kLoopPlayer.getTeam() != getTeam() && pWinnerCapital->plot()->isRevealed(kLoopPlayer.getTeam(), false))
+						{
+							loopCoord = pWinnerCapital->coord();
+							pLoopPlot = pWinnerCapital->plot();
+							bShowPlot = true;
+						}
 
 						if (bShowPlot)
 						{
 							if (kLoopPlayer.getTeam() != getTeam())
 							{
-								if (NULL == pPlot || !pPlot->isRevealed(kLoopPlayer.getTeam(), false))
+								if (NULL == pLoopPlot || !pLoopPlot->isRevealed(kLoopPlayer.getTeam(), false))
 								{
 									bShowPlot = false;
 								}
 							}
 						}
 
+						WtpHudMessages::setPriority(bPressedVillage || bTradeRaceStart || bTradeRaceDone);
+						CvWString szMessageText = szGlobalText;
+						// (only where the message goes to the panel: the tooltip is part of the text, the game's own message area would show it)
+						if (bTradeRaceStart && (PlayerTypes)iPlayer == getID() && !kTriggeredData.m_szText.empty() && WtpHudMessages::isPanelMessage((PlayerTypes)iPlayer, MESSAGE_TYPE_MINOR_EVENT))
+						{
+							szMessageText += CvWString(WTP_HUD_TIP_MARKER) + kTriggeredData.m_szText;
+						}
 						if (bShowPlot)
 						{
-							gDLL->UI().addPlayerMessage((PlayerTypes)iPlayer, false, GC.getEVENT_MESSAGE_TIME(), kTriggeredData.m_szGlobalText, coord, "AS2D_CIVIC_ADOPT", MESSAGE_TYPE_MINOR_EVENT, NULL, COLOR_WHITE, true, true);
+							gDLL->UI().addPlayerMessage((PlayerTypes)iPlayer, false, GC.getEVENT_MESSAGE_TIME(), szMessageText, loopCoord, "AS2D_CIVIC_ADOPT", MESSAGE_TYPE_MINOR_EVENT, NULL, COLOR_WHITE, true, true);
 						}
 						else
 						{
-							gDLL->UI().addPlayerMessage((PlayerTypes)iPlayer, false, GC.getEVENT_MESSAGE_TIME(), kTriggeredData.m_szGlobalText, "AS2D_CIVIC_ADOPT", MESSAGE_TYPE_MINOR_EVENT);
+							gDLL->UI().addPlayerMessage((PlayerTypes)iPlayer, false, GC.getEVENT_MESSAGE_TIME(), szMessageText, "AS2D_CIVIC_ADOPT", MESSAGE_TYPE_MINOR_EVENT);
 						}
+						WtpHudMessages::setPriority(false);
 					}
 				}
 			}
 
-			GC.getGameINLINE().addReplayMessage(REPLAY_MESSAGE_MAJOR_EVENT, getID(), kTriggeredData.m_szGlobalText, coord.x(), coord.y(), COLOR_HIGHLIGHT_TEXT);
+			GC.getGameINLINE().addReplayMessage(REPLAY_MESSAGE_MAJOR_EVENT, getID(), kTriggeredData.m_szGlobalText, msgCoord.x(), msgCoord.y(), COLOR_HIGHLIGHT_TEXT);
 		}
 		else if (!kTriggeredData.m_szText.empty())
 		{
+			// WTP: the message that an event has started: top priority in the message panel, in its own bright color (magenta)
+			const CvWString szEventText = CvWString(L"<color=255,64,255,255>") + kTriggeredData.m_szText + CvWString(L"</color>");
+			WtpHudMessages::setPriority(true);
 			if (kTrigger.isShowPlot() && NULL != pPlot && pPlot->isRevealed(getTeam(), false))
 			{
-				gDLL->UI().addPlayerMessage(getID(), false, GC.getEVENT_MESSAGE_TIME(), kTriggeredData.m_szText, coord, "AS2D_CIVIC_ADOPT", MESSAGE_TYPE_MINOR_EVENT, NULL, COLOR_WHITE, true, true);
+				gDLL->UI().addPlayerMessage(getID(), false, GC.getEVENT_MESSAGE_TIME(), szEventText, coord, "AS2D_CIVIC_ADOPT", MESSAGE_TYPE_MINOR_EVENT, NULL, COLOR_WHITE, true, true);
 			}
 			else
 			{
-				gDLL->UI().addPlayerMessage(getID(), false, GC.getEVENT_MESSAGE_TIME(), kTriggeredData.m_szText, "AS2D_CIVIC_ADOPT", MESSAGE_TYPE_MINOR_EVENT, NULL, COLOR_WHITE);
+				gDLL->UI().addPlayerMessage(getID(), false, GC.getEVENT_MESSAGE_TIME(), szEventText, "AS2D_CIVIC_ADOPT", MESSAGE_TYPE_MINOR_EVENT, NULL, COLOR_WHITE);
 			}
+			WtpHudMessages::setPriority(false);
 		}
 	}
 
@@ -15305,10 +15756,13 @@ EventTriggeredData* CvPlayer::initTriggeredData(EventTriggerTypes eEventTrigger,
 	{
 		// Fastpath for event trigger callbacks:
 		// Before we invoke the slow python callback, check if we can obtain the result directly
+		// WTP: memory: the triggered data is deleted when the trigger fails here (as after the python callback); it stayed in the list
+		// of the player for good (and in the savegame)
 		if (0 == strcmp(kTrigger.getPythonCanDo(), "isPlayable"))
 		{
 			if (!isPlayable())
 			{
+				deleteEventTriggered(pTriggerData->getID());
 				return NULL;
 			}
 		}
@@ -15316,6 +15770,7 @@ EventTriggeredData* CvPlayer::initTriggeredData(EventTriggerTypes eEventTrigger,
 		{
 			if (!isHuman())
 			{
+				deleteEventTriggered(pTriggerData->getID());
 				return NULL;
 			}
 		}
@@ -15325,6 +15780,7 @@ EventTriggeredData* CvPlayer::initTriggeredData(EventTriggerTypes eEventTrigger,
 			const CvEventInfo& kEvent = GC.getEventInfo(eEvent);
 			if (GC.getGameINLINE().getSorenRandNum(1000, "(c) TAC 2010 Events") >= kEvent.getGenericParameter(3))
 			{
+				deleteEventTriggered(pTriggerData->getID());
 				return NULL;
 			}
 		}
@@ -15408,7 +15864,19 @@ EventTriggeredData* CvPlayer::initTriggeredData(EventTriggerTypes eEventTrigger,
 
 	if (bFire)
 	{
+		// WTP: an AI applies the event in trigger() (or finds none it can do) and the triggered data is deleted there. The random numbers
+		// below were then set in the deleted data (memory that was freed already). They are drawn all the same, so the random numbers of
+		// the game stay as they were.
+		const int iTriggeredId = pTriggerData->getID();
+		const EventTriggerTypes eTriggerDrawn = pTriggerData->m_eTrigger;
 		trigger(*pTriggerData);
+		if (getEventTriggered(iTriggeredId) == NULL)
+		{
+			EventTriggeredData kDrawn;
+			kDrawn.m_eTrigger = eTriggerDrawn;
+			kDrawn.setRandomNumbers();
+			return NULL;
+		}
 	}
 
 	// add random numbers in sync for use in async later
@@ -15766,15 +16234,53 @@ void CvPlayer::applyEvent(EventTypes eEvent, const EventTriggeredData& kTriggere
 	int iRandomGold = getEventCost(eEvent, kTriggeredData.m_eOtherPlayer, true);
 	iGold += GC.getGameINLINE().getSorenRandNum(iRandomGold - iGold + 1, "Event random gold");
 
+	// WTP: do not charge gold when the event's unit reward cannot be granted (no valid unit for this civ, or no valid spawn location).
+	// The unit spawn further below is conditional and has no rollback, so the player would pay and receive nothing (e.g. the Eccentric
+	// Architect event). Idea and code: StaticShielding/Mod, commit f97b56c.
+	if (iGold < 0 && kEvent.getUnitClass() != NO_UNITCLASS && kEvent.getNumUnits() > 0)
+	{
+		bool bCanGrantUnit = false;
+		UnitTypes eRewardUnit = (UnitTypes)GC.getCivilizationInfo(getCivilizationType()).getCivilizationUnits(kEvent.getUnitClass());
+		if (eRewardUnit != NO_UNIT)
+		{
+			if (GC.getUnitInfo(eRewardUnit).getDomainType() == DOMAIN_SEA)
+			{
+				// mirrors the spawn logic below: a coastal deep water city or the starting plot
+				bCanGrantUnit = (getStartingPlot() != NULL);
+				if (!bCanGrantUnit)
+				{
+					int iLoop;
+					for (CvCity* pLoopCity = firstCity(&iLoop); pLoopCity != NULL; pLoopCity = nextCity(&iLoop))
+					{
+						if (pLoopCity->isCoastal(GC.getMIN_WATER_SIZE_FOR_OCEAN()) && pLoopCity->plot()->hasDeepWaterCoast())
+						{
+							bCanGrantUnit = true;
+							break;
+						}
+					}
+				}
+			}
+			else
+			{
+				bCanGrantUnit = (pCity != NULL || getPrimaryCity() != NULL);
+			}
+		}
+		if (!bCanGrantUnit)
+		{
+			FAssertMsg(false, "Event charges gold for a unit reward that cannot be granted - waiving the cost");
+			iGold = 0;
+		}
+	}
+
 	if (iGold != 0)
 	{
 		OOS_LOG("Apply event gold A", iGold);
-		changeGold(iGold);
+		{ WtpLedgerScope kLedger(WTP_LEDGER_EVENTS, -1, -1, kTriggeredData.m_eOtherPlayer); changeGold(iGold); } // WTP: the ledger of the treasury
 
 		if (NO_PLAYER != kTriggeredData.m_eOtherPlayer && kEvent.isGoldToPlayer())
 		{
 			OOS_LOG("Apply event gold B", iGold);
-			GET_PLAYER(kTriggeredData.m_eOtherPlayer).changeGold(-iGold);
+			{ WtpLedgerScope kLedger(WTP_LEDGER_EVENTS, -1, -1, getID()); GET_PLAYER(kTriggeredData.m_eOtherPlayer).changeGold(-iGold); } // WTP: the ledger of the treasury
 		}
 	}
 
@@ -15796,10 +16302,12 @@ void CvPlayer::applyEvent(EventTypes eEvent, const EventTriggeredData& kTriggere
 			{
 				if (kEvent.isGlobal())
 				{
+					s_eTradeRaceWinner = getID();
 					for (int j = 0; j < MAX_PLAYERS; j++)
 					{
 						GET_PLAYER((PlayerTypes)j).resetEventOccured((EventTypes)iEvent, j != getID());
 					}
+					s_eTradeRaceWinner = NO_PLAYER;
 				}
 				else if (kEvent.isTeam())
 				{
@@ -15988,7 +16496,13 @@ void CvPlayer::applyEvent(EventTypes eEvent, const EventTriggeredData& kTriggere
 					for (int i = 0; i < kEvent.getNumUnits(); ++i)
 					{
 						OOS_LOG_3("Event add unit at city", CvString(pUnitCity->getName()).c_str(), getTypeStr(eUnit));
-						initUnit(eUnit, GC.getUnitInfo(eUnit).getDefaultProfession(), pUnitCity->getX_INLINE(), pUnitCity->getY_INLINE());
+						CvUnit* pEventUnit = initUnit(eUnit, GC.getUnitInfo(eUnit).getDefaultProfession(), pUnitCity->getX_INLINE(), pUnitCity->getY_INLINE());
+						if (pEventUnit != NULL)
+						{
+							// WTP: tell the player where the reward unit appeared (events like the Eccentric Architect spawn it in the capital, easy to miss)
+							CvWString szBuffer = gDLL->getText("TXT_KEY_FOREIGN_COLONIST_HIRED", pEventUnit->getUnitInfo().getTextKeyWide(), pUnitCity->getNameKey());
+							gDLL->getInterfaceIFace()->addPlayerMessage(getID(), false, GC.getEVENT_MESSAGE_TIME(), szBuffer, pUnitCity, "AS2D_POSITIVE_DINK", MESSAGE_TYPE_MINOR_EVENT, pEventUnit->getButton(), COLOR_WHITE, true, true);
+						}
 					}
 				}
 				else if (GC.getUnitInfo(eUnit).getDomainType() == DOMAIN_SEA)
@@ -15999,6 +16513,7 @@ void CvPlayer::applyEvent(EventTypes eEvent, const EventTriggeredData& kTriggere
 					{
 						for (int i = 0; i < kEvent.getNumUnits(); ++i)
 						{
+							OOS_LOG_3("Event add unit at starting plot", getTypeStr(eUnit), pStartingPlot->getX_INLINE());
 							initUnit(eUnit, GC.getUnitInfo(eUnit).getDefaultProfession(), pStartingPlot->coord());
 						}
 					}
@@ -16489,7 +17004,35 @@ void CvPlayer::expireEvent(EventTypes eEvent, const EventTriggeredData& kTrigger
 
 		if (bFail)
 		{
-			gDLL->UI().addPlayerMessage(getID(), false, GC.getEVENT_MESSAGE_TIME(), gDLL->getText(GC.getEventInfo(eEvent).getQuestFailTextKey()), "AS2D_CIVIC_ADOPT", MESSAGE_TYPE_MINOR_EVENT, NULL, COLOR_RED);
+			const CvWString szFailText = gDLL->getText(GC.getEventInfo(eEvent).getQuestFailTextKey());
+			if (isTradeRaceType(GC.getEventInfo(eEvent).getType(), "_START"))
+			{
+				// WTP: lost trade race: top priority message; a click on it shows the capital of the winner (if this team has seen it)
+				const PlayerTypes eWinner = s_eTradeRaceWinner;
+				const CvCity* pWinnerCapital = NULL;
+				if (eWinner != NO_PLAYER && eWinner != getID())
+				{
+					pWinnerCapital = GET_PLAYER(eWinner).getCapitalCity();
+					if (pWinnerCapital == NULL)
+					{
+						pWinnerCapital = GET_PLAYER(eWinner).getPrimaryCity();
+					}
+				}
+				WtpHudMessages::setPriority(true);
+				if (pWinnerCapital != NULL && pWinnerCapital->plot()->isRevealed(getTeam(), false))
+				{
+					gDLL->UI().addPlayerMessage(getID(), false, GC.getEVENT_MESSAGE_TIME(), szFailText, pWinnerCapital->coord(), "AS2D_CIVIC_ADOPT", MESSAGE_TYPE_MINOR_EVENT, NULL, COLOR_RED, true, true);
+				}
+				else
+				{
+					gDLL->UI().addPlayerMessage(getID(), false, GC.getEVENT_MESSAGE_TIME(), szFailText, "AS2D_CIVIC_ADOPT", MESSAGE_TYPE_MINOR_EVENT, NULL, COLOR_RED);
+				}
+				WtpHudMessages::setPriority(false);
+			}
+			else
+			{
+				gDLL->UI().addPlayerMessage(getID(), false, GC.getEVENT_MESSAGE_TIME(), szFailText, "AS2D_CIVIC_ADOPT", MESSAGE_TYPE_MINOR_EVENT, NULL, COLOR_RED);
+			}
 		}
 	}
 }
@@ -16598,6 +17141,12 @@ void CvPlayer::trigger(const EventTriggeredData& kData)
 		if (NO_EVENT != eEvent)
 		{
 			applyEvent(eEvent, kData);
+		}
+		else
+		{
+			// WTP: memory: no event of the trigger can be done: the triggered data is not needed. It stayed in the list for good, and a
+			// trigger that always fires (a quest the AI cannot take) left one more every turn (hundreds per player in a late game)
+			deleteEventTriggered(kData.getID());
 		}
 	}
 }
@@ -17122,10 +17671,10 @@ int CvPlayer::getGrowthThreshold(int iPopulation) const
 
 	if (!isNative() && !isHuman())
 	{
-		iThreshold *= GC.getHandicapInfo(GC.getGameINLINE().getHandicapType()).getAIGrowthPercent();
+		iThreshold *= wtpAiBonusPercent(GC.getHandicapInfo(GC.getGameINLINE().getHandicapType()).getAIGrowthPercent(), WTP_AIBONUS_GROWTH);
 		iThreshold /= 100;
 
-		iThreshold *= std::max(0, ((GC.getHandicapInfo(GC.getGameINLINE().getHandicapType()).getAIPerEraModifier() * getCurrentEra()) + 100));
+		iThreshold *= std::max(0, ((wtpAiBonusEra(GC.getHandicapInfo(GC.getGameINLINE().getHandicapType()).getAIPerEraModifier(), WTP_AIBONUS_GROWTH) * getCurrentEra()) + 100));
 		iThreshold /= 100;
 	}
 
@@ -17652,7 +18201,13 @@ void CvPlayer::sellYieldUnitToEurope(CvUnit* pUnit, int iAmount, int iCommission
 					iSellPrice = kPlayerEurope.getYieldBuyPrice(eYield); // R&R, vetiarvind, Price dependent tax rate change
 				}
 				// R&R, ray, Smuggling - END
-				changeGold(iProfit * getExtraTradeMultiplier(kPlayerEurope.getID()) / 100);
+				{ WtpLedgerScope kLedger(WTP_LEDGER_EUROPE, -1, eYield, kPlayerEurope.getID()); changeGold(wtpTradeGoldNoted(*this, iProfit, kPlayerEurope.getID(), 0)); noteLedgerTax(WTP_LEDGER_EUROPE, iProfit, (bSmuggling && (!isYieldEuropeTradable(eYield) || !(GLOBAL_DEFINE_SMUGGLING_BRIBE_RATE > iCommission))) ? GLOBAL_DEFINE_SMUGGLING_BRIBE_RATE : getTaxRate(), -1, eYield, kPlayerEurope.getID()); } // WTP: the ledger of the treasury
+
+				// WTP: statistics of the transport (tooltip of the ship): the good was unloaded here, for the gold that the player received
+				if (Transport != NULL)
+				{
+					Transport->noteTransportUnload(eYield, iAmount, iProfit * getExtraTradeMultiplier(kPlayerEurope.getID()) / 100, CvUnit::TS_REV_EUROPE, iAmount * kPlayerEurope.getYieldBuyPrice(eYield));
+				}
 
 				// R&R, vetiarvind, Price dependent tax rate change - Start
 				if (!pUnit->is(UNITAI_STATE_YIELD_BOUGHT_OFFMAP)) // don't count sales if the cargo was bought at an offmap trading location. This avoids a quest exploit - Nightinggale
@@ -17705,7 +18260,7 @@ void CvPlayer::sellYieldUnitToEurope(CvUnit* pUnit, int iAmount, int iCommission
 			int iAmount = pUnit->getYieldStored();
 			int iNetAmount = iAmount * (100 - iCommission) / 100;
 			iNetAmount -= (iNetAmount * getTaxRate()) / 100;
-			changeGold(iNetAmount * getExtraTradeMultiplier(kPlayerEurope.getID()) / 100);
+			{ WtpLedgerScope kLedger(WTP_LEDGER_TREASURE, -1, -1, kPlayerEurope.getID()); changeGold(wtpTradeGoldNoted(*this, iNetAmount, kPlayerEurope.getID(), 0)); noteLedgerTax(WTP_LEDGER_TREASURE, iNetAmount, getTaxRate(), -1, -1, kPlayerEurope.getID()); } // WTP: the ledger of the treasury
 
 			pUnit->setYieldStored(0);
 			pUnit->setTransportUnit(NULL);
@@ -17849,7 +18404,8 @@ CvUnit* CvPlayer::buyYieldUnit(YieldTypes eYield, int iAmount, CvUnit* pTranspor
 		else {
 			pTransport->groupTransportedYieldUnits(pUnit);
 		}
-		changeGold(-iPrice);
+		{ WtpLedgerScope kLedger((eLocation == TRADE_LOCATION_AFRICA) ? WTP_LEDGER_AFRICA : ((eLocation == TRADE_LOCATION_PORT_ROYAL) ? WTP_LEDGER_PORT_ROYAL : WTP_LEDGER_EUROPE), -1, eYield, getParent()); changeGold(-iPrice); } // WTP: the ledger of the treasury
+		pTransport->noteTransportPurchase(iPrice, eYield, iAmount); // WTP: statistics of the transport (balance in the tooltip of the ship)
 		if (gPlayerLogLevel >= 1 && !isHuman()) logWTP(WTP_LOG_BUY, getID(), " WTP buy: Player %d (%S) turn %d buys %d %S in %s for %d gold (gold left %d)",
 			getID(), getCivilizationDescription(0), GC.getGameINLINE().getGameTurn(), iAmount, GC.getYieldInfo(eYield).getDescription(),
 			eLocation == TRADE_LOCATION_EUROPE ? "EUROPE" : (eLocation == TRADE_LOCATION_AFRICA ? "AFRICA" : "PORT ROYAL"), iPrice, getGold());
@@ -17948,10 +18504,10 @@ int CvPlayer::getEuropeUnitBuyPrice(UnitTypes eUnit, bool bIncrease) const
 
 	if (!isHuman())
 	{
-		iCost *= GC.getHandicapInfo(GC.getGameINLINE().getHandicapType()).getAITrainPercent();
+		iCost *= wtpAiBonusPercent(GC.getHandicapInfo(GC.getGameINLINE().getHandicapType()).getAITrainPercent(), WTP_AIBONUS_UNITS);
 		iCost /= 100;
 
-		iCost *= std::max(0, ((GC.getHandicapInfo(GC.getGameINLINE().getHandicapType()).getAIPerEraModifier() * getCurrentEra()) + 100));
+		iCost *= std::max(0, ((wtpAiBonusEra(GC.getHandicapInfo(GC.getGameINLINE().getHandicapType()).getAIPerEraModifier(), WTP_AIBONUS_UNITS) * getCurrentEra()) + 100));
 		iCost /= 100;
 	}
 
@@ -18463,7 +19019,12 @@ void CvPlayer::sellYieldUnitToAfrica(CvUnit* pUnit, int iAmount, int iCommission
 					iSellPrice = kPlayerEurope.getYieldAfricaBuyPrice(eYield);// R&R, vetiarvind, Price dependent tax rate change
 				}
 				// R&R, ray, Smuggling - END
-				changeGold(iProfit * getExtraTradeMultiplier(kPlayerEurope.getID()) / 100);
+				{ WtpLedgerScope kLedger(WTP_LEDGER_AFRICA, -1, eYield, kPlayerEurope.getID()); changeGold(wtpTradeGoldNoted(*this, iProfit, kPlayerEurope.getID(), 0)); noteLedgerTax(WTP_LEDGER_AFRICA, iProfit, bSmuggling ? iBribe : getTaxRate(), -1, eYield, kPlayerEurope.getID()); } // WTP: the ledger of the treasury
+				// WTP: statistics of the transport (tooltip of the ship): unloaded here for the gold that the player received
+				if (pUnit->getTransportUnit() != NULL)
+				{
+					pUnit->getTransportUnit()->noteTransportUnload(eYield, iAmount, iProfit * getExtraTradeMultiplier(kPlayerEurope.getID()) / 100, CvUnit::TS_REV_AFRICA, iAmount * kPlayerEurope.getYieldAfricaBuyPrice(eYield));
+				}
 				// R&R, vetiarvind, Price dependent tax rate change - Start
 				changeYieldTradedCounters(TRADE_LOCATION_AFRICA, eYield, iAmount, iSellPrice); // WTP, ray, Yields Traded Total for Africa and Port Royal - START
 				// R&R, vetiarvind, Price dependent tax rate change - End
@@ -18514,7 +19075,7 @@ void CvPlayer::sellYieldUnitToAfrica(CvUnit* pUnit, int iAmount, int iCommission
 			int iAmount = pUnit->getYieldStored();
 			int iNetAmount = iAmount * (100 - iCommission) / 100;
 			iNetAmount -= (iNetAmount * getTaxRate()) / 100;
-			changeGold(iNetAmount * getExtraTradeMultiplier(kPlayerEurope.getID()) / 100);
+			{ WtpLedgerScope kLedger(WTP_LEDGER_TREASURE, -1, -1, kPlayerEurope.getID()); changeGold(wtpTradeGoldNoted(*this, iNetAmount, kPlayerEurope.getID(), 0)); noteLedgerTax(WTP_LEDGER_TREASURE, iNetAmount, getTaxRate(), -1, -1, kPlayerEurope.getID()); } // WTP: the ledger of the treasury
 
 			pUnit->setYieldStored(0);
 			pUnit->setTransportUnit(NULL);
@@ -19007,7 +19568,13 @@ void CvPlayer::sellYieldUnitToPortRoyal(CvUnit* pUnit, int iAmount, int iCommiss
 
 				int iProfit = getSellToPortRoyalProfit(eYield, iAmount * (100 - iCommission) / 100);
 				int iSellPrice = kPlayerEurope.getYieldPortRoyalBuyPrice(eYield);
-				changeGold(iProfit * getExtraTradeMultiplier(kPlayerEurope.getID()) / 100);
+				{ WtpLedgerScope kLedger(WTP_LEDGER_PORT_ROYAL, -1, eYield, WTP_LEDGER_PARTNER_PORT_ROYAL); changeGold(wtpTradeGoldNoted(*this, iProfit, kPlayerEurope.getID(), 0)); noteLedgerTax(WTP_LEDGER_PORT_ROYAL, iProfit, GC.getDefineINT("PORT_ROYAL_PORT_TAX"), -1, eYield, WTP_LEDGER_PARTNER_PORT_ROYAL); } // WTP: the ledger of the treasury
+
+				// WTP: statistics of the transport (tooltip of the ship): unloaded here for the gold that the player received
+				if (pUnit->getTransportUnit() != NULL)
+				{
+					pUnit->getTransportUnit()->noteTransportUnload(eYield, iAmount, iProfit * getExtraTradeMultiplier(kPlayerEurope.getID()) / 100, CvUnit::TS_REV_ROYAL, iAmount * kPlayerEurope.getYieldPortRoyalBuyPrice(eYield));
+				}
 
 				changeYieldTradedCounters(TRADE_LOCATION_PORT_ROYAL, eYield, iAmount, iSellPrice);
 
@@ -19045,7 +19612,7 @@ void CvPlayer::sellYieldUnitToPortRoyal(CvUnit* pUnit, int iAmount, int iCommiss
 			int iAmount = pUnit->getYieldStored();
 			int iNetAmount = iAmount * (100 - iCommission) / 100;
 			iNetAmount -= (iNetAmount * GC.getDefineINT("PORT_ROYAL_PORT_TAX")) / 100;
-			changeGold(iNetAmount * getExtraTradeMultiplier(kPlayerEurope.getID()) / 100);
+			{ WtpLedgerScope kLedger(WTP_LEDGER_TREASURE, -1, -1, WTP_LEDGER_PARTNER_PORT_ROYAL); changeGold(wtpTradeGoldNoted(*this, iNetAmount, kPlayerEurope.getID(), 0)); noteLedgerTax(WTP_LEDGER_TREASURE, iNetAmount, GC.getDefineINT("PORT_ROYAL_PORT_TAX"), -1, -1, WTP_LEDGER_PARTNER_PORT_ROYAL); } // WTP: the ledger of the treasury
 
 			pUnit->setYieldStored(0);
 			pUnit->setTransportUnit(NULL);
@@ -19137,7 +19704,7 @@ CvUnit* CvPlayer::buyEuropeUnit(UnitTypes eUnit, int iPriceModifier)
 	FAssert(NULL != pUnit);
 	if (NULL != pUnit)
 	{
-		changeGold(-iPrice);
+		{ WtpLedgerScope kLedger(WTP_LEDGER_UNITS, -1, -1, getParent()); changeGold(-iPrice); } // WTP: the ledger of the treasury
 		GET_TEAM(getTeam()).changeUnitsPurchasedHistory(pUnit->getUnitClassType(), 1);
 		gDLL->getEventReporterIFace()->unitBoughtFromEurope(getID(), pUnit->getID());
 		if (gPlayerLogLevel >= 1) logWTP(WTP_LOG_BUY, getID(), " WTP buy: Player %d (%S) turn %d buys %S in EUROPE for %d gold (gold left %d)",
@@ -19221,10 +19788,10 @@ int CvPlayer::getAfricaUnitBuyPrice(UnitTypes eUnit) const
 
 	if (!isHuman())
 	{
-		iCost *= GC.getHandicapInfo(GC.getGameINLINE().getHandicapType()).getAITrainPercent();
+		iCost *= wtpAiBonusPercent(GC.getHandicapInfo(GC.getGameINLINE().getHandicapType()).getAITrainPercent(), WTP_AIBONUS_UNITS);
 		iCost /= 100;
 
-		iCost *= std::max(0, ((GC.getHandicapInfo(GC.getGameINLINE().getHandicapType()).getAIPerEraModifier() * getCurrentEra()) + 100));
+		iCost *= std::max(0, ((wtpAiBonusEra(GC.getHandicapInfo(GC.getGameINLINE().getHandicapType()).getAIPerEraModifier(), WTP_AIBONUS_UNITS) * getCurrentEra()) + 100));
 		iCost /= 100;
 	}
 
@@ -19280,7 +19847,7 @@ CvUnit* CvPlayer::buyAfricaUnit(UnitTypes eUnit, int iPriceModifier)
 	FAssert(NULL != pUnit);
 	if (NULL != pUnit)
 	{
-		changeGold(-iPrice);
+		{ WtpLedgerScope kLedger(WTP_LEDGER_UNITS, -1, -1, getParent()); changeGold(-iPrice); } // WTP: the ledger of the treasury
 		GET_TEAM(getTeam()).changeUnitsPurchasedHistory(pUnit->getUnitClassType(), 1);
 		//gDLL->getEventReporterIFace()->unitBoughtFromEurope(getID(), pUnit->getID());
 		if (gPlayerLogLevel >= 1) logWTP(WTP_LOG_BUY, getID(), " WTP buy: Player %d (%S) turn %d buys %S in AFRICA for %d gold (gold left %d)",
@@ -19335,10 +19902,10 @@ int CvPlayer::getPortRoyalUnitBuyPrice(UnitTypes eUnit) const
 
 	if (!isHuman())
 	{
-		iCost *= GC.getHandicapInfo(GC.getGameINLINE().getHandicapType()).getAITrainPercent();
+		iCost *= wtpAiBonusPercent(GC.getHandicapInfo(GC.getGameINLINE().getHandicapType()).getAITrainPercent(), WTP_AIBONUS_UNITS);
 		iCost /= 100;
 
-		iCost *= std::max(0, ((GC.getHandicapInfo(GC.getGameINLINE().getHandicapType()).getAIPerEraModifier() * getCurrentEra()) + 100));
+		iCost *= std::max(0, ((wtpAiBonusEra(GC.getHandicapInfo(GC.getGameINLINE().getHandicapType()).getAIPerEraModifier(), WTP_AIBONUS_UNITS) * getCurrentEra()) + 100));
 		iCost /= 100;
 	}
 
@@ -19394,7 +19961,7 @@ CvUnit* CvPlayer::buyPortRoyalUnit(UnitTypes eUnit, int iPriceModifier)
 	FAssert(NULL != pUnit);
 	if (NULL != pUnit)
 	{
-		changeGold(-iPrice);
+		{ WtpLedgerScope kLedger(WTP_LEDGER_UNITS, -1, -1, WTP_LEDGER_PARTNER_PORT_ROYAL); changeGold(-iPrice); } // WTP: the ledger of the treasury
 		GET_TEAM(getTeam()).changeUnitsPurchasedHistory(pUnit->getUnitClassType(), 1);
 		//gDLL->getEventReporterIFace()->unitBoughtFromEurope(getID(), pUnit->getID());
 		if (gPlayerLogLevel >= 1) logWTP(WTP_LOG_BUY, getID(), " WTP buy: Player %d (%S) turn %d buys %S in PORT ROYAL for %d gold (gold left %d)",
@@ -19444,22 +20011,25 @@ int CvPlayer::getYieldSoldTotal(TradeLocationTypes eLocation, YieldTypes eYield)
 }
 
 // This methode returns the revenue brought by a specific Yield
-// It is used by the King for taxation purpose.
+// It is used for taxation purpose.
+// WTP: the score accumulates on the COLONIAL player (one score per colony); a king only keeps legacy values from old savegames until the
+// one-time migration (migrateLegacySharedKingTaxState) has cleared them. A king used to hold one pooled score, which broke games where two
+// colonies of the same civ share one king (StaticShielding/Mod, commit b4daa44).
 int CvPlayer::getYieldScoreTotal(YieldTypes eYield) const
 {
-	FAssert(is(CIV_CATEGORY_KING));
+	FAssert(is(CIV_CATEGORY_COLONIAL) || is(CIV_CATEGORY_KING));
 	return m_em_iYieldScoreTotal.get(eYield);
 }
 
 void CvPlayer::setYieldScoreTotal(YieldTypes eYield, int iValue)
 {
-	FAssert(is(CIV_CATEGORY_KING));
+	FAssert(is(CIV_CATEGORY_COLONIAL) || is(CIV_CATEGORY_KING));
 	m_em_iYieldScoreTotal.set(eYield, iValue);
 }
 
 void CvPlayer::changeYieldCountScoreTotal(YieldTypes eYield, int iChange)
 {
-	FAssert(is(CIV_CATEGORY_KING));
+	FAssert(is(CIV_CATEGORY_COLONIAL) || is(CIV_CATEGORY_KING));
 	int iChangePositive = iChange >= 0 ? iChange : -iChange;
 	m_em_iYieldScoreTotal.add(eYield, iChangePositive);
 }
@@ -19474,6 +20044,10 @@ void CvPlayer::changeYieldTradedCounters(TradeLocationTypes eLocation, YieldType
 
 	FAssert(pColonial != NULL);
 	FAssert(pKing != NULL);
+	if (pColonial == NULL || pKing == NULL)
+	{
+		return; // WTP: a king without a colony player (see getColonyPlayer)
+	}
 
 	if (eLocation != TRADE_LOCATION_PORT_ROYAL)
 	{
@@ -19481,21 +20055,113 @@ void CvPlayer::changeYieldTradedCounters(TradeLocationTypes eLocation, YieldType
 		{
 			iUnitPrice = pKing->getYieldBuyPrice(eYield);
 		}
-		pKing->changeYieldCountScoreTotal(eYield, iAmountSold*iUnitPrice);
+		// WTP: the tax score goes to the colony that traded, not to the king: two colonies of the same civ share one king, and a pooled royal
+		// score made one colony's trading raise the other colony's taxes
+		pColonial->changeYieldCountScoreTotal(eYield, iAmountSold*iUnitPrice);
 	}
 	
 	pColonial->changeYieldTradedTaxCounter(eLocation, eYield, iAmountSold);
 	pKing->changeYieldTradedTaxCounter(eLocation, eYield, iAmountSold);
 }
 
-// This method is called by the King to reset his trade counters after a tax increase "proposal"
+// Resets the king's legacy trade counters. The scores accumulate on the colonial players now (see changeYieldTradedCounters); this remains
+// only for the one-time savegame migration (migrateLegacySharedKingTaxState).
 void CvPlayer::wipeRoyalYieldScore()
 {
 	FAssert(isEurope());
-	FAssert(getColonyPlayer() != NULL);
 	for (YieldTypes eYieldCargo = FIRST_YIELD; eYieldCargo < NUM_CARGO_YIELD_TYPES; eYieldCargo++)
 	{
-		if (!getColonyPlayer()->isYieldEuropeTradable(eYieldCargo)) continue; //skip whatever is on embargo
+		setYieldScoreTotal(eYieldCargo, 0);
+	}
+}
+
+// One-time migration for the per-colony tax change, called on each king from postLoadGameFixes. The tax trade scores used to accumulate on
+// the king; they accumulate on each colonial player now. The tax rates of all colonies that share this king are averaged (with two colonies
+// of the same civ only the registered one was ever taxed, so e.g. 16/0 becomes 8/8) and the legacy royal score is cleared.
+// WTP addition: with exactly one colony its score is the king's old pooled score, so it is handed over to the colony instead of being lost
+// (the tax progress of an old savegame stays).
+// It is gated by a saved per-king flag and not by the legacy score: the old code wiped the royal score after every accepted tax raise, so a
+// save from before can hold an all-zero score and the flag is the only reliable "already migrated" marker. Saves written by this DLL carry
+// the flag, so a later tax rate difference is never averaged again. It runs the same on all clients (synced load path) and logs what it
+// decides to Logs\TaxMigration.log.
+// Idea and code: StaticShielding/Mod, commits b4daa44 and 214194a.
+void CvPlayer::migrateLegacySharedKingTaxState()
+{
+	FAssert(isEurope());
+
+	if (m_bTaxMigrationDone)
+	{
+		gDLL->logMsg("TaxMigration.log", CvString::format("King player %d (%S): migration already done, skipping", getID(), getCivilizationDescription(0)).c_str());
+		return;
+	}
+
+	gDLL->logMsg("TaxMigration.log", CvString::format("King player %d (%S): running per-colony tax migration", getID(), getCivilizationDescription(0)).c_str());
+
+	// the legacy pooled royal score (it can be all zero if the save was made right after a tax raise wiped it)
+	for (YieldTypes eYield = FIRST_YIELD; eYield < NUM_CARGO_YIELD_TYPES; ++eYield)
+	{
+		const int iScore = getYieldScoreTotal(eYield);
+		if (iScore != 0)
+		{
+			gDLL->logMsg("TaxMigration.log", CvString::format("  legacy royal score: yield %d = %d", (int)eYield, iScore).c_str());
+		}
+	}
+
+	int iTaxSum = 0;
+	int iNumColonies = 0;
+	CvPlayer* pOnlyColony = NULL;
+	for (PlayerTypes eColony = FIRST_PLAYER; eColony < NUM_PLAYER_TYPES; ++eColony)
+	{
+		CvPlayer& kColony = GET_PLAYER(eColony);
+		if (!kColony.isAlive() || kColony.getParent() != getID())
+		{
+			continue;
+		}
+		gDLL->logMsg("TaxMigration.log", CvString::format("  child player %d (%S): category %d, tax rate %d", (int)eColony, kColony.getCivilizationDescription(0), (int)kColony.getCivCategoryTypes(), kColony.is(CIV_CATEGORY_COLONIAL) ? kColony.getTaxRate() : -1).c_str());
+		if (kColony.is(CIV_CATEGORY_COLONIAL))
+		{
+			iTaxSum += kColony.getTaxRate();
+			++iNumColonies;
+			pOnlyColony = &kColony;
+		}
+	}
+
+	if (iNumColonies > 1)
+	{
+		const int iAverageTaxRate = iTaxSum / iNumColonies;
+		for (PlayerTypes eColony = FIRST_PLAYER; eColony < NUM_PLAYER_TYPES; ++eColony)
+		{
+			CvPlayer& kColony = GET_PLAYER(eColony);
+			if (kColony.isAlive() && kColony.getParent() == getID() && kColony.is(CIV_CATEGORY_COLONIAL))
+			{
+				kColony.setTaxRate(iAverageTaxRate);
+			}
+		}
+		gDLL->logMsg("TaxMigration.log", CvString::format("  averaged tax rate across %d colonies: %d", iNumColonies, iAverageTaxRate).c_str());
+	}
+	else
+	{
+		if (pOnlyColony != NULL)
+		{
+			for (YieldTypes eYield = FIRST_YIELD; eYield < NUM_CARGO_YIELD_TYPES; ++eYield)
+			{
+				pOnlyColony->setYieldScoreTotal(eYield, getYieldScoreTotal(eYield));
+			}
+		}
+		gDLL->logMsg("TaxMigration.log", CvString::format("  no averaging (%d colony under this king), the royal score went to the colony", iNumColonies).c_str());
+	}
+
+	wipeRoyalYieldScore();
+	m_bTaxMigrationDone = true;
+}
+
+// Called on the colony to reset its trade counters after a tax change
+void CvPlayer::wipeColonialYieldScore()
+{
+	FAssert(is(CIV_CATEGORY_COLONIAL));
+	for (YieldTypes eYieldCargo = FIRST_YIELD; eYieldCargo < NUM_CARGO_YIELD_TYPES; eYieldCargo++)
+	{
+		if (!isYieldEuropeTradable(eYieldCargo)) continue; //skip whatever is on embargo
 
 		setYieldScoreTotal(eYieldCargo, 0);
 
@@ -19510,12 +20176,11 @@ const int CvPlayer::getFullYieldScore()
 
 const int CvPlayer::getFullYieldScore(bool fullCalculation)
 {
-	FAssert(isEurope());
-	FAssert(getColonyPlayer() != NULL);
+	FAssert(is(CIV_CATEGORY_COLONIAL)); // WTP: computed on the colony itself (per-colony taxes)
 	int iGrandTotal = 0;
 	for (YieldTypes eYieldCargo = FIRST_YIELD; eYieldCargo < NUM_CARGO_YIELD_TYPES; eYieldCargo++)
 	{
-		if (!getColonyPlayer()->isYieldEuropeTradable(eYieldCargo)) continue; //skip whatever is on embargo
+		if (!isYieldEuropeTradable(eYieldCargo)) continue; //skip whatever is on embargo
 		iGrandTotal += getYieldScoreTotal(eYieldCargo);
 	}
 
@@ -19537,20 +20202,20 @@ const int CvPlayer::getTaxThresold()
 
 const int CvPlayer::getTaxThresold(bool fullCalculation)
 {
-	FAssert(is(CIV_CATEGORY_KING));
-	CvPlayerAI& pColony = *getColonyPlayer();
+	// WTP: computed on the colony itself (per-colony taxes, see doTaxRaises)
+	FAssert(is(CIV_CATEGORY_COLONIAL));
 	int iMultiplier = 100;
 	for (TraitTypes eTrait = FIRST_TRAIT; eTrait < NUM_TRAIT_TYPES; ++eTrait)
 	{
 		const CvTraitInfo& kTrait = GC.getTraitInfo(eTrait);
-		if (pColony.hasTrait(eTrait))
+		if (hasTrait(eTrait))
 		{
 			iMultiplier += kTrait.getTaxRateThresholdModifier();
 		}
 	}
 
 	// TAX_TRADE_THRESHOLD_TAX_RATE_PERCENT is a vanilla global, defined at 1000
-	iMultiplier += pColony.getTaxRate() * GLOBAL_DEFINE_TAX_TRADE_THRESHOLD_TAX_RATE_PERCENT / 100;
+	iMultiplier += getTaxRate() * GLOBAL_DEFINE_TAX_TRADE_THRESHOLD_TAX_RATE_PERCENT / 100;
 
 	int threshold = GLOBAL_DEFINE_TAX_TRADE_THRESHOLD * std::max(100, iMultiplier)
 		* GC.getGameSpeedInfo(GC.getGameINLINE().getGameSpeedType()).getGrowthPercent();
@@ -19602,12 +20267,17 @@ YieldTypes CvPlayer::getHighestTradedYield(bool bCalledFrom_hasHighestTradedYiel
 
 	FAssert(pColony != NULL);
 	FAssert(pKing != NULL);
+	if (pColony == NULL || pKing == NULL)
+	{
+		return NO_YIELD; // WTP: a king without a colony player (see getColonyPlayer)
+	}
 
 	YieldTypes eBestYield = NO_YIELD;
 	for (YieldTypes eYield = FIRST_YIELD; eYield < NUM_CARGO_YIELD_TYPES; ++eYield)
 	{
 		// reverse order of ifs compared to vanilla. We now go from fastest to slowest tests - Nightinggale
-		if ((eBestYield == NO_YIELD) || (pKing->getYieldScoreTotal(eYield) > pKing->getYieldScoreTotal(eBestYield)))
+		// WTP: the score lives on the colony now (per-colony taxes)
+		if ((eBestYield == NO_YIELD) || (pColony->getYieldScoreTotal(eYield) > pColony->getYieldScoreTotal(eBestYield)))
 		{
 			if (pColony->isYieldEuropeTradable(eYield))
 			{
@@ -19686,7 +20356,8 @@ void CvPlayer::refreshHumanQuestMessages()
 	for (int iPlayer = 0; iPlayer < MAX_PLAYERS; ++iPlayer)
 	{
 		CvPlayer& kPlayer = GET_PLAYER((PlayerTypes)iPlayer);
-		if (kPlayer.isAlive() && kPlayer.isHuman())
+		// WTP: also the human slot while the AI plays it (autoplay): the texts and the standings of its quests stay up to date
+		if (kPlayer.isAlive() && kPlayer.isHumanOrAutoplay())
 		{
 			kPlayer.refreshQuestMessages();
 		}
@@ -19762,8 +20433,8 @@ void CvPlayer::changeTaxRate(int iChange)
 	FAssert(kKing != NULL);
 
 	if (kKing == NULL) return;
-	//reset yields traded
-	kKing->wipeRoyalYieldScore();
+	//reset yields traded (this colony's own counters; per-colony taxes)
+	wipeColonialYieldScore();
 
 	CvString szTextKey = (iOldRate < getTaxRate() ? "TXT_KEY_TAX_RATE_CHANGED" : "TXT_KEY_TAX_RATE_LOWERED");
 	CvWString szBuffer = gDLL->getText(szTextKey.GetCString(), kKing->getNameKey(), iOldRate, getTaxRate());
@@ -19975,12 +20646,872 @@ void CvPlayer::doAction(PlayerActionTypes eAction, int iData1, int iData2, int i
 	case PLAYER_ACTION_SET_DIPLO_YIELD_AMOUNT:
 		GET_PLAYER((PlayerTypes)iData3).setDiploYieldAmount((YieldTypes)iData1, iData2);
 		break;
+	// expert queue - start
+	case PLAYER_ACTION_EXPERT_QUEUE_ADD:
+		{
+			const ProfessionTypes eProfession = (ProfessionTypes)iData2;
+			if (getCity(iData1) != NULL && eProfession > NO_PROFESSION && eProfession < NUM_PROFESSION_TYPES)
+			{
+				const CvProfessionInfo& kProfession = GC.getProfessionInfo(eProfession);
+				const UnitTypes eUnit = getExpertUnitForProfession(eProfession);
+				if (eUnit != NO_UNIT && kProfession.isCitizen())
+				{
+					// iData3 < 0 (Python screen): any plot, no rank, any school. Otherwise 256 * rank (0 = none) + city plot index + 1 (0 = any plot),
+					// plus EXPERT_QUEUE_SCHOOL_ONLY_FLAG if only the school of the target city may train the expert
+					const int iBits = (iData3 > 0) ? (iData3 & (EXPERT_QUEUE_SCHOOL_ONLY_FLAG - 1)) : 0;
+					const bool bSchoolOnly = (iData3 > 0 && (iData3 & EXPERT_QUEUE_SCHOOL_ONLY_FLAG) != 0);
+					// EXPERT_QUEUE_EUROPE_FLAG: bought in Europe (no rank, no school)
+					const bool bEurope = (iData3 > 0 && (iData3 & EXPERT_QUEUE_EUROPE_FLAG) != 0);
+					const int iRank = bEurope ? 0 : iBits / 256;
+					const int iPlotData = (iData3 > 0) ? (iBits % 256) - 1 : -1;
+					int iCityPlot = -1;
+					if (kProfession.isWorkPlot() && iPlotData > CITY_HOME_PLOT && iPlotData < NUM_CITY_PLOTS)
+					{
+						iCityPlot = iPlotData;
+					}
+					// EXPERT_QUEUE_FRONT_FLAG: prioritized (quick menu of a job)
+					const bool bFront = (iData3 > 0 && (iData3 & EXPERT_QUEUE_FRONT_FLAG) != 0);
+					addExpertQueueEntry(eUnit, iData1, eProfession, iCityPlot, iRank, bEurope ? (int)EXPERT_QUEUE_EUROPE : (bSchoolOnly ? iData1 : -1), bFront);
+				}
+			}
+		}
+		break;
+	case PLAYER_ACTION_EXPERT_QUEUE_ADD_FREE:
+		// no job: soldiers, pioneers, ... with an optional target colony (iData2, -1 = none)
+		if (iData2 == -1 || getCity(iData2) != NULL)
+		{
+			// iData3: rank (0 = none), plus EXPERT_QUEUE_SCHOOL_ONLY_FLAG if only the school of the target city may train the expert
+			const bool bSchoolOnly = (iData3 > 0 && (iData3 & EXPERT_QUEUE_SCHOOL_ONLY_FLAG) != 0);
+			const bool bFront = (iData3 > 0 && (iData3 & EXPERT_QUEUE_FRONT_FLAG) != 0); // prioritized (quick menu of a job)
+			addExpertQueueEntry((UnitTypes)iData1, iData2, NO_PROFESSION, -1, (iData3 > 0) ? (iData3 & (EXPERT_QUEUE_SCHOOL_ONLY_FLAG - 1)) : 0, (bSchoolOnly && iData2 != -1) ? iData2 : -1, bFront);
+		}
+		break;
+	case PLAYER_ACTION_EXPERT_QUEUE_REMOVE:
+		removeExpertQueueEntry(iData1);
+		break;
+	case PLAYER_ACTION_EXPERT_QUEUE_MOVE:
+		moveExpertQueueEntry(iData1, iData2);
+		break;
+	case PLAYER_ACTION_EXPERT_QUEUE_SET_RANK:
+		setExpertQueueEntryRank(iData1, iData2);
+		break;
+	case PLAYER_ACTION_EXPERT_QUEUE_EDUCATE:
+		{
+			// the player picked a queue entry by hand for a graduating student (school city, student, entry ID)
+			CvCity* pCity = getCity(iData1);
+			if (pCity != NULL && isHuman())
+			{
+				pCity->trainExpertQueueEntry(iData2, iData3);
+			}
+		}
+		break;
+	case PLAYER_ACTION_EXPERT_SCHOOL_SETTINGS:
+		{
+			CvCity* pCity = getCity(iData1);
+			if (pCity != NULL)
+			{
+				pCity->setExpertSchoolSettings(iData2, iData3);
+				changeExpertQueueRevision();
+			}
+		}
+		break;
+	case PLAYER_ACTION_EXPERT_AUTO_BUY:
+		setExpertAutoBuy(iData1 != 0, iData2);
+		break;
+	// expert queue - end
 	default:
 		FAssertMsg(false, "Unknown action");
 		break;
 	}
 }
 
+// expert queue - start
+static const int MAX_EXPERT_QUEUE_SIZE = 200;
+
+int CvPlayer::getExpertQueueSize() const
+{
+	return (int)m_aExpertQueue.size();
+}
+
+const CvPlayer::ExpertQueueEntry& CvPlayer::getExpertQueueEntry(int iIndex) const
+{
+	FAssert(iIndex >= 0 && iIndex < getExpertQueueSize());
+	return m_aExpertQueue[iIndex];
+}
+
+int CvPlayer::getExpertQueueIndex(int iID) const
+{
+	for (int i = 0; i < getExpertQueueSize(); ++i)
+	{
+		if (m_aExpertQueue[i].iID == iID)
+		{
+			return i;
+		}
+	}
+	return -1;
+}
+
+int CvPlayer::countExpertQueueEntries(int iCityID, ProfessionTypes eProfession, int iCityPlot, ExpertQueueSource eSource) const
+{
+	// NO_PROFESSION matches every job, iCityPlot -1 matches every plot
+	int iCount = 0;
+	for (int i = 0; i < getExpertQueueSize(); ++i)
+	{
+		const ExpertQueueEntry& kEntry = m_aExpertQueue[i];
+		if (eSource != EXPERT_QUEUE_SOURCE_ALL && (eSource == EXPERT_QUEUE_SOURCE_EUROPE) != isExpertQueueEuropeEntry(i))
+		{
+			continue;
+		}
+		if (kEntry.iCityID == iCityID
+			&& (eProfession == NO_PROFESSION || kEntry.eProfession == eProfession)
+			&& (iCityPlot == -1 || kEntry.iCityPlot == iCityPlot))
+		{
+			++iCount;
+		}
+	}
+	return iCount;
+}
+
+int CvPlayer::getExpertQueueRevision() const
+{
+	return m_iExpertQueueRevision;
+}
+
+void CvPlayer::changeExpertQueueRevision()
+{
+	// only tells the UI to redraw; never used by game logic, so it can't cause desyncs
+	++m_iExpertQueueRevision;
+	if (getID() == GC.getGameINLINE().getActivePlayer())
+	{
+		gDLL->getInterfaceIFace()->setDirty(CitizenButtons_DIRTY_BIT, true);
+	}
+}
+
+bool CvPlayer::isExpertQueueTeachable(UnitTypes eUnit) const
+{
+	if (eUnit <= NO_UNIT || eUnit >= NUM_UNIT_TYPES)
+	{
+		return false;
+	}
+	// teach levels 1-3 are the schools; non-experts (free colonists, servants, ...) have 100+
+	const int iLevel = GC.getUnitInfo(eUnit).NBMOD_GetTeachLevel();
+	return iLevel > 0 && iLevel < 100 && CivEffect().canUseUnit(eUnit);
+}
+
+bool CvPlayer::isExpertQueueJobExpert(UnitTypes eUnit) const
+{
+	const CvCivilizationInfo& kCiv = GC.getCivilizationInfo(getCivilizationType());
+	for (ProfessionTypes eProfession = FIRST_PROFESSION; eProfession < NUM_PROFESSION_TYPES; ++eProfession)
+	{
+		if (GC.getProfessionInfo(eProfession).isCitizen() && kCiv.isValidProfession(eProfession) && getExpertUnitForProfession(eProfession) == eUnit)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+bool CvPlayer::isExpertQueueMilitaryExpert(UnitTypes eUnit) const
+{
+	const CvCivilizationInfo& kCiv = GC.getCivilizationInfo(getCivilizationType());
+	for (ProfessionTypes eProfession = FIRST_PROFESSION; eProfession < NUM_PROFESSION_TYPES; ++eProfession)
+	{
+		const CvProfessionInfo& kProfession = GC.getProfessionInfo(eProfession);
+		const int iUnitAI = kProfession.getDefaultUnitAIType();
+		if (!kProfession.isCitizen() && (iUnitAI == UNITAI_DEFENSIVE || iUnitAI == UNITAI_OFFENSIVE)
+			&& kCiv.isValidProfession(eProfession) && getExpertUnitForProfession(eProfession) == eUnit)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+// Experts without a job that the request popup of this building offers: everything that isn't a
+// colony job expert (soldiers, pioneers, scouts, ...) at the school, military experts at the stockade/fort.
+bool CvPlayer::isExpertQueueFreeUnitForBuilding(UnitTypes eUnit, BuildingTypes eBuilding) const
+{
+	if (eBuilding <= NO_BUILDING || eBuilding >= NUM_BUILDING_TYPES || !isExpertQueueTeachable(eUnit))
+	{
+		return false;
+	}
+	const CvBuildingInfo& kBuilding = GC.getBuildingInfo(eBuilding);
+	if (kBuilding.getDefenseModifier() > 0)
+	{
+		// stockade, fort, ...
+		return isExpertQueueMilitaryExpert(eUnit);
+	}
+	// school: the building of the student profession (the one producing education)
+	for (ProfessionTypes eProfession = FIRST_PROFESSION; eProfession < NUM_PROFESSION_TYPES; ++eProfession)
+	{
+		const CvProfessionInfo& kProfession = GC.getProfessionInfo(eProfession);
+		if (kProfession.getSpecialBuilding() == kBuilding.getSpecialBuildingType() && kProfession.getNumYieldsProduced() > 0 && kProfession.getYieldsProduced(0) == YIELD_EDUCATION)
+		{
+			return !isExpertQueueJobExpert(eUnit);
+		}
+	}
+	return false;
+}
+
+// UI only (request popup, all-schools mode): can the school of any city of the player teach this expert (the settings and the gold aside)?
+bool CvPlayer::isExpertQueueUnitTrainable(UnitTypes eUnit) const
+{
+	int iLoop;
+	for (const CvCity* pCity = firstCity(&iLoop); pCity != NULL; pCity = nextCity(&iLoop))
+	{
+		if (pCity->canTeach(eUnit))
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+// UI only (Expert Queue screen): which student is expected to fill which entry. Students graduate in
+// order of their remaining turns; each takes the first unassigned entry (in the order of its school, the ranks of the school first) its school can train within
+// its limits (gold aside), like doExpertQueueGraduation does. Reads the UI travel cache (not with bIgnoreTravel).
+void CvPlayer::getExpertQueueStudentPlan(std::vector<std::pair<int, int> >& aPlan, int& iNumStudents, bool bIgnoreTravel) const
+{
+	aPlan.assign(m_aExpertQueue.size(), std::make_pair(-1, -1));
+
+	// (turns left, (city ID, unit ID)) - sorted, so ties are broken the same way every time
+	std::vector<std::pair<int, std::pair<int, int> > > aStudents;
+	int iLoop;
+	for (const CvCity* pCity = firstCity(&iLoop); pCity != NULL; pCity = nextCity(&iLoop))
+	{
+		for (int i = 0; i < pCity->getPopulation(); ++i)
+		{
+			const CvUnit* pUnit = pCity->getPopulationUnitByIndex(i);
+			const int iTurns = (pUnit != NULL) ? pCity->getExpertQueueStudentTurns(*pUnit) : -1;
+			if (iTurns >= 0)
+			{
+				aStudents.push_back(std::make_pair(iTurns, std::make_pair(pCity->getID(), pUnit->getID())));
+			}
+		}
+	}
+	std::sort(aStudents.begin(), aStudents.end());
+	iNumStudents = (int)aStudents.size();
+
+	for (uint iStudent = 0; iStudent < aStudents.size(); ++iStudent)
+	{
+		const CvCity* pSchool = getCity(aStudents[iStudent].second.first);
+		if (pSchool == NULL)
+		{
+			continue;
+		}
+		// the order of this school: its own ranks first
+		std::vector<int> aiOrder;
+		getExpertQueueOrderForSchool(pSchool->getID(), aiOrder);
+		for (uint iOrder = 0; iOrder < aiOrder.size(); ++iOrder)
+		{
+			const uint i = aiOrder[iOrder];
+			if (aPlan[i].first != -1)
+			{
+				continue;
+			}
+			const int iReason = pSchool->getExpertQueueSkipReason(m_aExpertQueue[i].eUnit, m_aExpertQueue[i].iCityID, NULL, bIgnoreTravel, m_aExpertQueue[i].iSchoolCity);
+			if (iReason == CvCity::EXPERT_QUEUE_FITS || iReason == CvCity::EXPERT_QUEUE_NO_GOLD)
+			{
+				aPlan[i] = std::make_pair(pSchool->getID(), aStudents[iStudent].first);
+				break;
+			}
+		}
+	}
+}
+
+UnitTypes CvPlayer::getExpertUnitForProfession(ProfessionTypes eProfession) const
+{
+	if (eProfession <= NO_PROFESSION || eProfession >= NUM_PROFESSION_TYPES)
+	{
+		return NO_UNIT;
+	}
+	const int iUnitClass = GC.getProfessionInfo(eProfession).LbD_getExpert();
+	if (iUnitClass < 0 || iUnitClass >= GC.getNumUnitClassInfos())
+	{
+		return NO_UNIT;
+	}
+	const UnitTypes eUnit = getUnitType((UnitClassTypes)iUnitClass);
+	return isExpertQueueTeachable(eUnit) ? eUnit : NO_UNIT;
+}
+
+void CvPlayer::addExpertQueueEntry(UnitTypes eUnit, int iCityID, ProfessionTypes eProfession, int iCityPlot, int iRank, int iSchoolCity, bool bFront)
+{
+	if (!isHuman() || !isExpertQueueTeachable(eUnit) || getExpertQueueSize() >= MAX_EXPERT_QUEUE_SIZE)
+	{
+		return;
+	}
+	if (iSchoolCity == EXPERT_QUEUE_EUROPE)
+	{
+		// bought in Europe: Europe must sell the expert
+		if (!canTradeWithEurope() || getEuropeUnitBuyPrice(eUnit, false) < 0)
+		{
+			return;
+		}
+	}
+	else if (iSchoolCity != -1)
+	{
+		// bound to one school: it must exist and be able to teach the expert
+		const CvCity* pSchool = getCity(iSchoolCity);
+		if (pSchool == NULL || !pSchool->canTeach(eUnit))
+		{
+			return;
+		}
+	}
+	ExpertQueueEntry kEntry;
+	kEntry.iID = m_iExpertQueueNextID++;
+	kEntry.eUnit = eUnit;
+	kEntry.iCityID = iCityID;
+	kEntry.eProfession = (iCityID != -1) ? eProfession : NO_PROFESSION;
+	kEntry.iCityPlot = (kEntry.eProfession != NO_PROFESSION) ? iCityPlot : -1;
+	kEntry.iRank = 0;
+	kEntry.iRankCity = -1;
+	kEntry.iSchoolCity = iSchoolCity;
+	const int iSchool = getExpertQueueRankSchool(iCityID, eUnit, iSchoolCity);
+	if (bFront)
+	{
+		// prioritized (quick menu of a job): first in the queue; for a school rank 1, the ranked entries of that school move one down
+		if (iSchoolCity != EXPERT_QUEUE_EUROPE && iSchool != -1)
+		{
+			for (uint i = 0; i < m_aExpertQueue.size(); ++i)
+			{
+				if (m_aExpertQueue[i].iRank > 0 && m_aExpertQueue[i].iRankCity == iSchool)
+				{
+					++m_aExpertQueue[i].iRank;
+				}
+			}
+			kEntry.iRank = 1;
+			kEntry.iRankCity = iSchool;
+		}
+		m_aExpertQueue.insert(m_aExpertQueue.begin(), kEntry);
+		normalizeExpertQueueRanks();
+		OOS_LOG_3("Expert queue add (front)", getTypeStr(eUnit), iCityID);
+		changeExpertQueueRevision();
+		return;
+	}
+	m_aExpertQueue.push_back(kEntry);
+	// the rank counts in the ranking of the school that will train it (a taken rank: the entry that holds it loses it)
+	if (iRank > 0 && iSchool != -1)
+	{
+		applyExpertQueueRank(getExpertQueueSize() - 1, iRank, iSchool);
+		normalizeExpertQueueRanks();
+	}
+	OOS_LOG_3("Expert queue add", getTypeStr(eUnit), iCityID);
+	changeExpertQueueRevision();
+}
+
+void CvPlayer::removeExpertQueueEntry(int iID)
+{
+	if (iID == -1)
+	{
+		if (!m_aExpertQueue.empty())
+		{
+			m_aExpertQueue.clear();
+			changeExpertQueueRevision();
+		}
+		return;
+	}
+	const int iIndex = getExpertQueueIndex(iID);
+	if (iIndex >= 0)
+	{
+		m_aExpertQueue.erase(m_aExpertQueue.begin() + iIndex);
+		normalizeExpertQueueRanks();
+		changeExpertQueueRevision();
+	}
+}
+
+void CvPlayer::moveExpertQueueEntry(int iID, int iDelta)
+{
+	const int iIndex = getExpertQueueIndex(iID);
+	if (iIndex < 0)
+	{
+		return;
+	}
+	// clamp without overflow (the UI sends large values for "to top"/"to bottom")
+	int iNewIndex = iIndex;
+	if (iDelta < 0)
+	{
+		iNewIndex = (iDelta <= -iIndex) ? 0 : iIndex + iDelta;
+	}
+	else if (iDelta > 0)
+	{
+		const int iLast = getExpertQueueSize() - 1;
+		iNewIndex = (iDelta >= iLast - iIndex) ? iLast : iIndex + iDelta;
+	}
+	if (iNewIndex == iIndex)
+	{
+		return;
+	}
+	const ExpertQueueEntry kEntry = m_aExpertQueue[iIndex];
+	m_aExpertQueue.erase(m_aExpertQueue.begin() + iIndex);
+	m_aExpertQueue.insert(m_aExpertQueue.begin() + iNewIndex, kEntry);
+	changeExpertQueueRevision();
+}
+
+// Gives entry iIndex the rank iRank (> 0) in the ranking of a school. A rank above the highest one in use there + 1 becomes that
+// ("6" while no other entry has a rank at that school becomes 1). If another entry of that ranking holds the rank, that entry takes the
+// rank this entry had in the same ranking (none if it had none): the two swap. The caller numbers the ranks again afterwards.
+void CvPlayer::applyExpertQueueRank(int iIndex, int iRank, int iSchoolID)
+{
+	ExpertQueueEntry& kEntry = m_aExpertQueue[iIndex];
+	int iMax = 0;
+	for (int i = 0; i < getExpertQueueSize(); ++i)
+	{
+		if (i != iIndex && m_aExpertQueue[i].iRank > 0 && m_aExpertQueue[i].iRankCity == iSchoolID)
+		{
+			iMax = std::max(iMax, m_aExpertQueue[i].iRank);
+		}
+	}
+	const int iNewRank = std::min(iRank, iMax + 1);
+	const int iOldRank = (kEntry.iRankCity == iSchoolID) ? kEntry.iRank : 0;
+	for (int i = 0; i < getExpertQueueSize(); ++i)
+	{
+		if (i != iIndex && m_aExpertQueue[i].iRank == iNewRank && m_aExpertQueue[i].iRankCity == iSchoolID)
+		{
+			m_aExpertQueue[i].iRank = iOldRank;
+			m_aExpertQueue[i].iRankCity = (iOldRank > 0) ? iSchoolID : -1;
+			break;
+		}
+	}
+	kEntry.iRank = iNewRank;
+	kEntry.iRankCity = iSchoolID;
+}
+
+int CvPlayer::getExpertQueueMaxRank(int iSchoolID, int iExceptID) const
+{
+	int iMax = 0;
+	for (uint i = 0; i < m_aExpertQueue.size(); ++i)
+	{
+		if (m_aExpertQueue[i].iID != iExceptID && m_aExpertQueue[i].iRankCity == iSchoolID)
+		{
+			iMax = std::max(iMax, m_aExpertQueue[i].iRank);
+		}
+	}
+	return iMax;
+}
+
+// The ranking an entry belongs to is that of one school: the target city itself if its school can teach the expert, otherwise the first
+// city of the player that can. Deterministic (needed in synced code).
+int CvPlayer::getExpertQueueRankSchool(int iTargetCityID, UnitTypes eUnit, int iSchoolOnly) const
+{
+	if (iSchoolOnly != -1)
+	{
+		return (getCity(iSchoolOnly) != NULL) ? iSchoolOnly : -1; // bound to one school: its ranking
+	}
+	const CvCity* pTarget = (iTargetCityID != -1) ? getCity(iTargetCityID) : NULL;
+	if (pTarget != NULL && pTarget->canTeach(eUnit))
+	{
+		return pTarget->getID();
+	}
+	int iLoop;
+	for (const CvCity* pCity = firstCity(&iLoop); pCity != NULL; pCity = nextCity(&iLoop))
+	{
+		if (pCity->canTeach(eUnit))
+		{
+			return pCity->getID();
+		}
+	}
+	return -1;
+}
+
+bool CvPlayer::isExpertQueueEntryForSchool(int iIndex, int iSchoolID) const
+{
+	FAssert(iIndex >= 0 && iIndex < getExpertQueueSize());
+	return m_aExpertQueue[iIndex].iSchoolCity == -1 || m_aExpertQueue[iIndex].iSchoolCity == iSchoolID;
+}
+
+void CvPlayer::getExpertQueueOrderForSchool(int iSchoolID, std::vector<int>& aiIndices) const
+{
+	aiIndices.clear();
+	std::vector<std::pair<int, int> > aRanked; // (rank, index)
+	for (uint i = 0; i < m_aExpertQueue.size(); ++i)
+	{
+		if (m_aExpertQueue[i].iRank > 0 && m_aExpertQueue[i].iRankCity == iSchoolID)
+		{
+			aRanked.push_back(std::make_pair(m_aExpertQueue[i].iRank, (int)i));
+		}
+	}
+	std::sort(aRanked.begin(), aRanked.end());
+	for (uint i = 0; i < aRanked.size(); ++i)
+	{
+		aiIndices.push_back(aRanked[i].second);
+	}
+	for (uint i = 0; i < m_aExpertQueue.size(); ++i)
+	{
+		if (!(m_aExpertQueue[i].iRank > 0 && m_aExpertQueue[i].iRankCity == iSchoolID))
+		{
+			aiIndices.push_back((int)i);
+		}
+	}
+}
+
+void CvPlayer::normalizeExpertQueueRanks()
+{
+	// the rank of a school that is gone vanishes
+	for (uint i = 0; i < m_aExpertQueue.size(); ++i)
+	{
+		if (m_aExpertQueue[i].iRank > 0 && getCity(m_aExpertQueue[i].iRankCity) == NULL)
+		{
+			m_aExpertQueue[i].iRank = 0;
+			m_aExpertQueue[i].iRankCity = -1;
+		}
+	}
+	// per school: 1, 2, 3, ... in the order of the old ranks
+	std::vector<std::pair<std::pair<int, int>, int> > aRanked; // ((school, rank), index)
+	for (uint i = 0; i < m_aExpertQueue.size(); ++i)
+	{
+		if (m_aExpertQueue[i].iRank > 0)
+		{
+			aRanked.push_back(std::make_pair(std::make_pair(m_aExpertQueue[i].iRankCity, m_aExpertQueue[i].iRank), (int)i));
+		}
+	}
+	std::sort(aRanked.begin(), aRanked.end());
+	int iSchool = -2;
+	int iNextRank = 0;
+	for (uint i = 0; i < aRanked.size(); ++i)
+	{
+		if (aRanked[i].first.first != iSchool)
+		{
+			iSchool = aRanked[i].first.first;
+			iNextRank = 0;
+		}
+		m_aExpertQueue[aRanked[i].second].iRank = ++iNextRank;
+	}
+}
+
+// 0 removes the rank. The ranking is that of the school that will train the expert; a rank another entry holds there is swapped (applyExpertQueueRank).
+void CvPlayer::setExpertQueueEntryRank(int iID, int iRank)
+{
+	const int iIndex = getExpertQueueIndex(iID);
+	if (iIndex < 0)
+	{
+		return;
+	}
+	ExpertQueueEntry& kEntry = m_aExpertQueue[iIndex];
+	if (iRank <= 0)
+	{
+		if (kEntry.iRank == 0)
+		{
+			return;
+		}
+		kEntry.iRank = 0;
+		kEntry.iRankCity = -1;
+	}
+	else
+	{
+		const int iSchool = getExpertQueueRankSchool(kEntry.iCityID, kEntry.eUnit, kEntry.iSchoolCity);
+		if (iSchool == -1 || (kEntry.iRank == iRank && kEntry.iRankCity == iSchool))
+		{
+			return;
+		}
+		applyExpertQueueRank(iIndex, iRank, iSchool);
+	}
+	normalizeExpertQueueRanks();
+	changeExpertQueueRevision();
+}
+
+void CvPlayer::purgeExpertQueue()
+{
+	// drop entries whose target city is gone (razed, captured, traded)
+	bool bChanged = false;
+	for (int i = getExpertQueueSize() - 1; i >= 0; --i)
+	{
+		if (m_aExpertQueue[i].iCityID != -1 && getCity(m_aExpertQueue[i].iCityID) == NULL)
+		{
+			m_aExpertQueue.erase(m_aExpertQueue.begin() + i);
+			bChanged = true;
+		}
+		else if (m_aExpertQueue[i].iSchoolCity != -1 && m_aExpertQueue[i].iSchoolCity != EXPERT_QUEUE_EUROPE && getCity(m_aExpertQueue[i].iSchoolCity) == NULL)
+		{
+			// the bound school is gone: any school may train the expert now
+			m_aExpertQueue[i].iSchoolCity = -1;
+			bChanged = true;
+		}
+	}
+	if (bChanged)
+	{
+		normalizeExpertQueueRanks();
+		changeExpertQueueRevision();
+	}
+}
+
+bool CvPlayer::isExpertQueueEuropeEntry(int iIndex) const
+{
+	FAssert(iIndex >= 0 && iIndex < getExpertQueueSize());
+	return m_aExpertQueue[iIndex].iSchoolCity == EXPERT_QUEUE_EUROPE;
+}
+
+bool CvPlayer::isExpertAutoBuy() const
+{
+	return m_bExpertAutoBuy;
+}
+
+int CvPlayer::getExpertBuyReserve() const
+{
+	return m_iExpertBuyReserve;
+}
+
+void CvPlayer::setExpertAutoBuy(bool bAutoBuy, int iReserve)
+{
+	m_bExpertAutoBuy = bAutoBuy;
+	m_iExpertBuyReserve = std::max(0, iReserve);
+	changeExpertQueueRevision();
+	if (getID() == GC.getGameINLINE().getActivePlayer())
+	{
+		gDLL->getInterfaceIFace()->setDirty(GameData_DIRTY_BIT, true); // the switch under the gold
+	}
+}
+
+bool CvPlayer::isExpertQueueUnit(int iUnitID) const
+{
+	for (uint i = 0; i < m_aExpertQueueUnits.size(); ++i)
+	{
+		if (m_aExpertQueueUnits[i].first == iUnitID)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+void CvPlayer::addExpertQueueUnit(int iUnitID, int iWaitingSince)
+{
+	removeExpertQueueUnit(iUnitID);
+	m_aExpertQueueUnits.push_back(std::make_pair(iUnitID, iWaitingSince));
+}
+
+void CvPlayer::removeExpertQueueUnit(int iUnitID)
+{
+	for (uint i = 0; i < m_aExpertQueueUnits.size(); ++i)
+	{
+		if (m_aExpertQueueUnits[i].first == iUnitID)
+		{
+			m_aExpertQueueUnits.erase(m_aExpertQueueUnits.begin() + i);
+			return;
+		}
+	}
+}
+
+int CvPlayer::getExpertFetchShip() const
+{
+	return m_iExpertFetchShip;
+}
+
+void CvPlayer::setExpertFetchShip(int iUnitID)
+{
+	m_iExpertFetchShip = iUnitID;
+}
+
+// kUnit (a graduate on the map or an expert bought in Europe) takes its queued job: the job automation brings it to kCity (on foot or
+// with an automated transport; from Europe a ship takes it) and seats it there (CvUnitAI::AI_doAutoAssign). A field job without a
+// plot (iCityPlot -1) gets the best plot for the expert now, so that the job automation of other colonists counts it as taken.
+void CvPlayer::startExpertQueueJob(CvUnit& kUnit, CvCity& kCity, ProfessionTypes eProfession, int iCityPlot)
+{
+	CvPlayerAI& kOwner = GET_PLAYER(getID());
+	CvUnitAI& kUnitAI = static_cast<CvUnitAI&>(kUnit);
+	int iX = -1;
+	int iY = -1;
+	if (GC.getProfessionInfo(eProfession).isWorkPlot())
+	{
+		if (iCityPlot <= CITY_HOME_PLOT || iCityPlot >= NUM_CITY_PLOTS)
+		{
+			iCityPlot = kOwner.AI_expertQueuePlot(kCity, eProfession, kUnit.getUnitType());
+		}
+		const CvPlot* const pPlot = (iCityPlot > CITY_HOME_PLOT && iCityPlot < NUM_CITY_PLOTS) ? kCity.getCityIndexPlot((CityPlotTypes)iCityPlot) : NULL;
+		if (pPlot != NULL)
+		{
+			iX = pPlot->getX_INLINE();
+			iY = pPlot->getY_INLINE();
+		}
+	}
+	const bool bInEurope = kUnit.getUnitTravelState() == UNIT_TRAVEL_STATE_IN_EUROPE;
+	addExpertQueueUnit(kUnit.getID(), bInEurope ? GC.getGameINLINE().getGameTurn() : -1);
+	// already in the colony (the school of the colony trained it): seated now
+	if (!bInEurope && kUnit.isOnMap_() && kUnit.atPlot(kCity.plot()) && !kUnit.isCargo())
+	{
+		if (kOwner.AI_expertQueueSeat(kUnit, kCity, eProfession, iX, iY))
+		{
+			removeExpertQueueUnit(kUnit.getID());
+			return;
+		}
+	}
+	kUnitAI.AI_setWfTask(CvUnitAI::WF_ASSIGN, kCity.getID(), eProfession, iX, iY, -1, -1);
+	if (kUnit.getGroup() != NULL)
+	{
+		kUnit.getGroup()->setAutomateType(AUTOMATE_ASSIGN_JOB);
+	}
+}
+
+// The experts of the queue waiting at the dock in Europe board kShip (any ship of ours in Europe: the player keeps choosing where it
+// sails; in a colony they go ashore and on to their job). Returns how many boarded.
+int CvPlayer::loadExpertQueueUnits(CvUnit& kShip)
+{
+	if (!isHuman() || kShip.getOwnerINLINE() != getID() || kShip.getUnitTravelState() != UNIT_TRAVEL_STATE_IN_EUROPE || kShip.cargoSpace() <= 0
+		|| !kShip.canCarryPeople()) // (a ship that takes no colonists, e.g. a fishing or cargo-only ship)
+	{
+		return 0;
+	}
+	int iLoaded = 0;
+	for (uint i = 0; i < m_aExpertQueueUnits.size() && !kShip.isFull(); ++i)
+	{
+		CvUnit* const pUnit = getEuropeUnitById(m_aExpertQueueUnits[i].first);
+		if (pUnit == NULL || !pUnit->canLoadUnit(&kShip, kShip.plot(), false))
+		{
+			continue;
+		}
+		loadUnitFromEurope(pUnit, &kShip);
+		if (pUnit->getTransportUnit() == &kShip)
+		{
+			if (pUnit->getGroup() != NULL)
+			{
+				pUnit->getGroup()->setAutomateType(AUTOMATE_ASSIGN_JOB);
+			}
+			m_aExpertQueueUnits[i].second = -1; // no longer waiting
+			++iLoaded;
+		}
+	}
+	if (iLoaded > 0)
+	{
+		CvWString szBuffer = gDLL->getText("TXT_KEY_EXPERT_QUEUE_BOARDED", iLoaded, kShip.getNameKey());
+		gDLL->UI().addPlayerMessage(getID(), true, GC.getEVENT_MESSAGE_TIME(), szBuffer, "AS2D_POSITIVE_DINK", MESSAGE_TYPE_INFO, kShip.getButton(), COLOR_WHITE);
+		gDLL->getInterfaceIFace()->setDirty(EuropeScreen_DIRTY_BIT, true);
+	}
+	return iLoaded;
+}
+
+// Turn start of a human player: (1) forget experts of the queue that are gone or seated, (2) buy the Europe entries of the queue while
+// the gold stays at the reserve (switch in the main interface), (3) the ships of ours in Europe take the waiting experts, (4) experts that
+// waited 2 turns: one automated transport sails to Europe for all of them (the one whose free cargo slots match their number best, among
+// those that carry nothing: a ship at the end of its tour, not one that is delivering).
+void CvPlayer::doExpertQueueEuropeTurn()
+{
+	if (!isHuman())
+	{
+		return;
+	}
+	const int iTurn = GC.getGameINLINE().getGameTurn();
+	// (1)
+	for (int i = (int)m_aExpertQueueUnits.size() - 1; i >= 0; --i)
+	{
+		const CvUnit* const pUnit = getUnit(m_aExpertQueueUnits[i].first);
+		if (pUnit == NULL || static_cast<const CvUnitAI*>(pUnit)->AI_getWfTask() != CvUnitAI::WF_ASSIGN)
+		{
+			m_aExpertQueueUnits.erase(m_aExpertQueueUnits.begin() + i);
+		}
+	}
+	// (2)
+	if (m_bExpertAutoBuy && canTradeWithEurope())
+	{
+		purgeExpertQueue();
+		for (int i = 0; i < getExpertQueueSize(); )
+		{
+			if (!isExpertQueueEuropeEntry(i))
+			{
+				++i;
+				continue;
+			}
+			const ExpertQueueEntry kEntry = m_aExpertQueue[i];
+			CvCity* const pCity = getCity(kEntry.iCityID);
+			const int iPrice = getEuropeUnitBuyPrice(kEntry.eUnit); // (the price now, as buyEuropeUnit takes it)
+			if (pCity == NULL || kEntry.eProfession == NO_PROFESSION || iPrice < 0)
+			{
+				++i;
+				continue;
+			}
+			// in the order of the queue: an expert the gold does not reach waits, and so do the ones behind it
+			if (getGold() - iPrice < m_iExpertBuyReserve)
+			{
+				break;
+			}
+			CvUnit* const pUnit = buyEuropeUnit(kEntry.eUnit, 100);
+			if (pUnit == NULL)
+			{
+				break;
+			}
+			removeExpertQueueEntry(kEntry.iID);
+			OOS_LOG_3("Expert queue Europe purchase", getTypeStr(kEntry.eUnit), kEntry.iCityID);
+			startExpertQueueJob(*pUnit, *pCity, kEntry.eProfession, kEntry.iCityPlot);
+			CvWString szBuffer = gDLL->getText("TXT_KEY_EXPERT_QUEUE_BOUGHT", pUnit->getNameKey(), iPrice, pCity->getNameKey(), GC.getProfessionInfo(kEntry.eProfession).getTextKeyWide());
+			gDLL->UI().addPlayerMessage(getID(), true, GC.getEVENT_MESSAGE_TIME(), szBuffer, "AS2D_POSITIVE_DINK", MESSAGE_TYPE_INFO, pUnit->getButton(), COLOR_WHITE, pCity->getX_INLINE(), pCity->getY_INLINE());
+			// (the entry is gone: the next one has the same index)
+		}
+	}
+	// (3)
+	int iLoop;
+	for (CvUnit* pLoopUnit = firstUnit(&iLoop); pLoopUnit != NULL; pLoopUnit = nextUnit(&iLoop))
+	{
+		if (pLoopUnit->getUnitTravelState() == UNIT_TRAVEL_STATE_IN_EUROPE && pLoopUnit->getDomainType() == DOMAIN_SEA)
+		{
+			loadExpertQueueUnits(*pLoopUnit);
+		}
+	}
+	// (4)
+	const CvUnit* pFetch = (m_iExpertFetchShip >= 0) ? getUnit(m_iExpertFetchShip) : NULL;
+	if (pFetch == NULL || pFetch->getGroup() == NULL || pFetch->getGroup()->getAutomateType() != AUTOMATE_TRANSPORT_FULL)
+	{
+		m_iExpertFetchShip = -1;
+		pFetch = NULL;
+	}
+	int iWaiting = 0;
+	bool bWaitedLong = false;
+	for (uint i = 0; i < m_aExpertQueueUnits.size(); ++i)
+	{
+		if (m_aExpertQueueUnits[i].second >= 0 && getEuropeUnitById(m_aExpertQueueUnits[i].first) != NULL)
+		{
+			++iWaiting;
+			bWaitedLong = bWaitedLong || iTurn - m_aExpertQueueUnits[i].second >= 2;
+		}
+	}
+	if (pFetch != NULL)
+	{
+		CvUnit* const pFetchShip = getUnit(m_iExpertFetchShip);
+		if (pFetchShip->getUnitTravelState() == UNIT_TRAVEL_STATE_IN_EUROPE && pFetchShip->getUnitTravelTimer() <= 0)
+		{
+			// arrived in Europe (also if its Europe routine did not run): the experts board, it sails back
+			loadExpertQueueUnits(*pFetchShip);
+			m_iExpertFetchShip = -1;
+			pFetchShip->crossOcean(UNIT_TRAVEL_STATE_FROM_EUROPE);
+		}
+		else if (iWaiting == 0)
+		{
+			// another ship took them meanwhile: the fetch ship is free again (on the map it goes back to its usual work; already crossing
+			// the ocean, it does in Europe what an automated transport does there)
+			m_iExpertFetchShip = -1;
+		}
+		return;
+	}
+	if (!bWaitedLong)
+	{
+		return;
+	}
+	CvUnit* pBest = NULL;
+	int iBestSpace = 0;
+	for (CvUnit* pLoopUnit = firstUnit(&iLoop); pLoopUnit != NULL; pLoopUnit = nextUnit(&iLoop))
+	{
+		if (pLoopUnit->getDomainType() != DOMAIN_SEA || !pLoopUnit->isOnMap_() || pLoopUnit->getUnitTravelState() != NO_UNIT_TRAVEL_STATE
+			|| pLoopUnit->getGroup() == NULL || pLoopUnit->getGroup()->getAutomateType() != AUTOMATE_TRANSPORT_FULL
+			|| pLoopUnit->hasCargo() || pLoopUnit->cargoSpace() <= 0 || !pLoopUnit->canCarryPeople())
+		{
+			continue;
+		}
+		const int iSpace = pLoopUnit->cargoSpace();
+		// enough room for all: the smallest such ship; otherwise the biggest
+		const bool bFits = iSpace >= iWaiting;
+		const bool bBestFits = pBest != NULL && iBestSpace >= iWaiting;
+		if (pBest == NULL || (bFits && (!bBestFits || iSpace < iBestSpace)) || (!bFits && !bBestFits && iSpace > iBestSpace))
+		{
+			pBest = pLoopUnit;
+			iBestSpace = iSpace;
+		}
+	}
+	if (pBest != NULL)
+	{
+		m_iExpertFetchShip = pBest->getID();
+		CvWString szBuffer = gDLL->getText("TXT_KEY_EXPERT_QUEUE_FETCH", pBest->getNameKey(), iWaiting);
+		gDLL->UI().addPlayerMessage(getID(), true, GC.getEVENT_MESSAGE_TIME(), szBuffer, "AS2D_POSITIVE_DINK", MESSAGE_TYPE_INFO, pBest->getButton(), COLOR_WHITE, pBest->getX_INLINE(), pBest->getY_INLINE());
+	}
+}
+
+// expert queue - end
 int CvPlayer::getTradeYieldCargoAmount(YieldTypes eYield, CvUnit* pTransport) const
 {
 	FAssert(pTransport != NULL);
@@ -20232,6 +21763,148 @@ bool CvPlayer::isIndependenceMilitaryUnit(const CvUnit& kUnit)
 	return kUnit.getDomainType() == DOMAIN_LAND && !kUnit.isOnlyDefensive() && !kUnit.isUnarmed();
 }
 
+// WTP: waypoint of a settlement (native settlement with a mission / trading post of the player, or one of his own colonies)
+int CvPlayer::getNativeWaypoint(int iPlotIndex) const
+{
+	for (size_t i = 0; i + 1 < m_aiNativeWaypoints.size(); i += 2)
+	{
+		if (m_aiNativeWaypoints[i] == iPlotIndex)
+		{
+			return m_aiNativeWaypoints[i + 1];
+		}
+	}
+	return -1;
+}
+
+void CvPlayer::setNativeWaypoint(int iPlotIndex, int iTarget)
+{
+	// the banner of the settlement shows the waypoint marker
+	CvPlot* pWpPlot = GC.getMap().plotByIndexINLINE(iPlotIndex);
+	if (pWpPlot != NULL && pWpPlot->isCity())
+	{
+		pWpPlot->getPlotCity()->setBillboardDirty(true);
+	}
+
+	for (size_t i = 0; i + 1 < m_aiNativeWaypoints.size(); i += 2)
+	{
+		if (m_aiNativeWaypoints[i] == iPlotIndex)
+		{
+			if (iTarget < 0)
+			{
+				m_aiNativeWaypoints.erase(m_aiNativeWaypoints.begin() + i, m_aiNativeWaypoints.begin() + i + 2);
+			}
+			else
+			{
+				m_aiNativeWaypoints[i + 1] = iTarget;
+			}
+			return;
+		}
+	}
+	if (iTarget >= 0)
+	{
+		m_aiNativeWaypoints.push_back(iPlotIndex);
+		m_aiNativeWaypoints.push_back(iTarget);
+	}
+}
+
+// the name of a waypoint of the player on the map (kept by Python), the coordinates if there is none
+static CvWString wtpWaypointPlotName(const CvPlot* pPlot)
+{
+	CvWString szName;
+	CyArgsList argsList;
+	argsList.add(pPlot->getX_INLINE());
+	argsList.add(pPlot->getY_INLINE());
+	if (!gDLL->getPythonIFace()->callFunction(PYScreensModule, "getWaypointNameAt", argsList.makeFunctionArgs(), &szName) || szName.empty())
+	{
+		szName = CvWString::format(L"%d,%d", pPlot->getX_INLINE(), pPlot->getY_INLINE());
+	}
+	return szName;
+}
+
+CvPlot* CvPlayer::getNativeWaypointPlot(int iSourcePlotIndex) const
+{
+	const int iTarget = getNativeWaypoint(iSourcePlotIndex);
+	if (iTarget < 0)
+	{
+		return NULL;
+	}
+	if (iTarget >= WAYPOINT_PLOT_BASE)
+	{
+		return GC.getMap().plotByIndexINLINE(iTarget - WAYPOINT_PLOT_BASE);
+	}
+	CvCity* pTarget = getCity(iTarget);
+	return (pTarget != NULL) ? pTarget->plot() : NULL;
+}
+
+CvWString CvPlayer::getNativeWaypointTargetName(int iSourcePlotIndex) const
+{
+	const int iTarget = getNativeWaypoint(iSourcePlotIndex);
+	if (iTarget < 0)
+	{
+		return CvWString();
+	}
+	if (iTarget >= WAYPOINT_PLOT_BASE)
+	{
+		const CvPlot* pPlot = GC.getMap().plotByIndexINLINE(iTarget - WAYPOINT_PLOT_BASE);
+		return (pPlot != NULL) ? wtpWaypointPlotName(pPlot) : CvWString();
+	}
+	CvCity* pTarget = getCity(iTarget);
+	return (pTarget != NULL) ? CvWString(pTarget->getName()) : CvWString();
+}
+
+// a unit that was just created in a settlement with a waypoint of this player (a native settlement of his mission / trading post, or one of his own colonies: a colonist
+// that was born there): it goes to the waypoint. The returned sentence is added to the message of the settlement (which centers on the settlement, where the unit is)
+CvWString CvPlayer::sendUnitToNativeWaypoint(CvUnit* pUnit, const CvCity* pSourceCity)
+{
+	CvWString szResult;
+	if (pUnit == NULL || pSourceCity == NULL || !isHuman())
+	{
+		return szResult;
+	}
+	const int iTarget = getNativeWaypoint(GC.getMap().plotNum(pSourceCity->getX_INLINE(), pSourceCity->getY_INLINE()));
+	if (iTarget < 0)
+	{
+		return szResult;
+	}
+	const int iSourcePlot = GC.getMap().plotNum(pSourceCity->getX_INLINE(), pSourceCity->getY_INLINE());
+	CvPlot* pTargetPlot = getNativeWaypointPlot(iSourcePlot);
+	const CvWString szTargetName = getNativeWaypointTargetName(iSourcePlot);
+	CvSelectionGroup* pGroup = pUnit->getGroup();
+	if (pTargetPlot == NULL || pGroup == NULL || pTargetPlot == pUnit->plot())
+	{
+		return szResult;
+	}
+	int iPathTurns = 0;
+	const bool bPath = pGroup->generatePath(pUnit->plot(), pTargetPlot, 0, false, &iPathTurns);
+	// WTP (user 2026-12-16): the large logistics manager lists the unit as "Waypoint" and not as a plain go-to (see CvUnit::startExpertQueueTrip)
+	if (pUnit->getScriptData().empty())
+	{
+		pUnit->setScriptData(CvString::format("WTP_WP:%d:%d", pTargetPlot->getX_INLINE(), pTargetPlot->getY_INLINE()));
+	}
+	// WTP (user 2026-12-19): a waypoint is treated like the go-to "Transport to city/plot": first the travel automation (the unit walks or
+	// takes an automated transport, so a waypoint on another landmass works); without an automated transport the regular go-to is the fallback.
+	// Treasures are excluded (user 2026-12-19): they keep the plain go-to as before
+	bool bTravel = false;
+	if (!pUnit->getUnitInfo().isTreasure() && pUnit->canTransportTo())
+	{
+		static_cast<CvUnitAI*>(pUnit)->AI_startTravel(pTargetPlot->getX_INLINE(), pTargetPlot->getY_INLINE());
+		bTravel = (pUnit->getGroup() != NULL && pUnit->getGroup()->getAutomateType() == AUTOMATE_TRAVEL);
+	}
+	if (!bTravel)
+	{
+		pGroup->pushMission(MISSION_MOVE_TO, pTargetPlot->getX_INLINE(), pTargetPlot->getY_INLINE());
+	}
+	if (bPath)
+	{
+		szResult = gDLL->getText("TXT_KEY_WTP_WAYPOINT_UNIT_SENT", pUnit->getNameKey(), szTargetName.GetCString(), std::max(1, iPathTurns));
+	}
+	else
+	{
+		szResult = gDLL->getText("TXT_KEY_WTP_WAYPOINT_UNIT_SENT_NOPATH", pUnit->getNameKey(), szTargetName.GetCString());
+	}
+	return szResult;
+}
+
 void CvPlayer::applyMissionaryPoints(CvCity* pCity)
 {
 	FAssert(pCity->getOwnerINLINE() == getID());
@@ -20265,6 +21938,12 @@ void CvPlayer::applyMissionaryPoints(CvCity* pCity)
 								gDLL->getEventReporterIFace()->missionaryConvertedUnit(pUnit);
 
 								CvWString szBuffer = gDLL->getText("TXT_KEY_NATIVES_CONVERTED", pCity->getNameKey());
+								// WTP: the unit goes to the waypoint of the settlement, the message tells it
+								const CvWString szWaypoint = GET_PLAYER(ePlayer).sendUnitToNativeWaypoint(pUnit, pCity);
+								if (!szWaypoint.empty())
+								{
+									szBuffer += L" " + szWaypoint;
+								}
 								gDLL->UI().addPlayerMessage(ePlayer, true, GC.getEVENT_MESSAGE_TIME(), szBuffer, pCity, "AS2D_UNIT_GREATPEOPLE", MESSAGE_TYPE_INFO, GC.getUnitInfo(eUnit).getButton(), COLOR_UNIT_TEXT, true, true);
 
 								changeMissionaryPoints(ePlayer, -iThreshold);
@@ -20404,7 +22083,15 @@ void CvPlayer::applyTradePostMestizoPoints(CvCity* pCity)
 							gDLL->getEventReporterIFace()->missionaryConvertedUnit(pUnit);
 
 							CvWString szBuffer = gDLL->getText("TXT_KEY_TRADE_POST_MESTIZO_CREATED", pCity->getNameKey());
+							// WTP: the unit goes to the waypoint of the settlement, the message tells it
+							const CvWString szWaypoint = GET_PLAYER(ePlayer).sendUnitToNativeWaypoint(pUnit, pCity);
+							if (!szWaypoint.empty())
+							{
+								szBuffer += L" " + szWaypoint;
+							}
+							WtpHudMessages::setTop(true); // WTP: shown at the top of the message panel
 							gDLL->UI().addPlayerMessage(ePlayer, true, GC.getEVENT_MESSAGE_TIME(), szBuffer, pCity, "AS2D_UNIT_GREATPEOPLE", MESSAGE_TYPE_INFO, GC.getUnitInfo(eUnit).getButton(), COLOR_UNIT_TEXT, true, true);
+							WtpHudMessages::setTop(false);
 
 							changeTradePostMestizoPoints(ePlayer, -iThreshold);
 						}
@@ -20641,7 +22328,7 @@ bool CvPlayer::startPrivateBuild(int iX, int iY, BuildTypes eBuild)
 	{
 		pUnit->setProfession(ePioneer, true, false);
 	}
-	changeGold(-PRIVATE_BUILD_COST);
+	{ WtpLedgerScope kLedger(WTP_LEDGER_BUILDING); changeGold(-PRIVATE_BUILD_COST); } // WTP: the ledger of the treasury
 	static_cast<CvUnitAI*>(pUnit)->AI_setPrivateBuild(eBuild);
 	pUnit->setName(gDLL->getText("TXT_KEY_PRIVATE_PIONEER_NAME"));
 	pUnit->getGroup()->setAutomateType(AUTOMATE_PRIVATE_BUILD);
@@ -20799,7 +22486,7 @@ int CvPlayer::getYieldEquipmentAmountUncached(ProfessionTypes eProfession, Yield
 	// can't use CvPlayer::isHuman as that would make enabling autoplay alter cost
 	if (!GC.getInitCore().getHuman(getID()))
 	{
-		iAmount *= GC.getHandicapInfo(GC.getGameINLINE().getHandicapType()).getAITrainPercent();
+		iAmount *= wtpAiBonusPercent(GC.getHandicapInfo(GC.getGameINLINE().getHandicapType()).getAITrainPercent(), WTP_AIBONUS_UNITS);
 		iAmount /= 100;
 	}
 
@@ -21016,22 +22703,20 @@ void CvPlayer::doPrices()
 }
 
 //returns a tax hike chance out of 1000
-const int CvPlayer::getTaxRaiseChance()
+const int CvPlayer::getTaxRaiseChance(CvPlayer& kColony)
 {
 	FAssertMsg(isEurope(), "Only the European Homeland player - i.e the King - should calculate tax raises on his colony");
-	FAssertMsg(getColonyPlayer() != NULL, "getColonyPlayer() is not initialized");
-	CvPlayer& kColony = *getColonyPlayer();
-
-	FAssertMsg(getColony() == kColony.getID(), "The Europe player shall rise taxes on his own colonies only");
+	FAssertMsg(kColony.getParent() == getID(), "The Europe player shall rise taxes on his own colonies only");
 
 	if (GC.getEraInfo(getCurrentEra()).isRevolution()) return 0;
-	if (!hasHighestTradedYield()) return 0;
+	if (!kColony.hasHighestTradedYield()) return 0;
 
 	// If the colony is already above the max tax rate, then there is no chance
 	if (kColony.getTaxRate() >= kColony.NBMOD_GetMaxTaxRate()) return 0;
 
 	// the revenue fraction for tax purpose is now calculated here
-	if (getFullYieldScore(true) <= getTaxThresold(true)) return 0;
+	// (per-colony score and threshold: a shared king can have several colonies)
+	if (kColony.getFullYieldScore(true) <= kColony.getTaxThresold(true)) return 0;
 
 	int iAttitudeModifier = AI().AI_getAttitudeVal(kColony.getID()) * GLOBAL_DEFINE_TAX_TRADE_INCREASE_CHANCE_KING_ATTITUDE_BASE;
 
@@ -21050,48 +22735,54 @@ const int CvPlayer::getTaxRaiseChance()
 void CvPlayer::doTaxRaises()
 {
 	FAssertMsg(isEurope(), "Only the European Homeland player - i.e the King - should calculate tax raises on his colony");
-	FAssertMsg(getColonyPlayer() != NULL, "getColonyPlayer() is not initialized");
 
-	CvPlayer& kColony = *getColonyPlayer();
-	FAssertMsg(getColony() == kColony.getID(), "The Europe player shall rise taxes on his own colonies only");
-
-	const int iTaxChangeChance = getTaxRaiseChance();
-
-	if (iTaxChangeChance <= 0)
-		return; // no change of a tax increase
-
-	if (GC.getGameINLINE().getSorenRandNum(1000, "Tax rate increase") >= iTaxChangeChance)
-		return; //Nah, we don't feel like increasing the tax right away
-
-	FAssert(hasHighestTradedYield());
-
-	const int iOldTaxRate = kColony.getTaxRate();
-	int iAttemptedNewTaxRate = iOldTaxRate + 1 + GC.getGameINLINE().getSorenRandNum(GLOBAL_DEFINE_TAX_RATE_MAX_INCREASE, "Tax Rate Increase");
-	int iNewTaxRate = kColony.NBMOD_GetNewTaxRate(iAttemptedNewTaxRate);
-
-	if (!kColony.isHuman())
+	// WTP: EVERY colony of this king is processed. The old code only taxed the one colony registered in the singular m_pColony back-pointer,
+	// so with two players of the same civ under one king only one of them was ever taxed (and the pooled trade score let the other player's
+	// trading speed that up). Same loop over the children as in initFreeUnits (StaticShielding/Mod, commit b4daa44).
+	for (PlayerTypes eColony = FIRST_PLAYER; eColony < NUM_PLAYER_TYPES; ++eColony)
 	{
-		int iAIMaxTaxRate = GC.getHandicapInfo(getHandicapType()).getAIMaxTaxrate();
-		if (iNewTaxRate > iAIMaxTaxRate)
-			iNewTaxRate = iAIMaxTaxRate;
-	}
+		CvPlayerAI& kColony = GET_PLAYER(eColony);
+		if (!kColony.isAlive() || kColony.getParent() != getID() || !kColony.is(CIV_CATEGORY_COLONIAL))
+			continue;
 
-	if( iNewTaxRate > 99 )
-	{
-		FAssertMsg(false, "Tax Rate is over 99% - should never happen.");
-		iNewTaxRate = 99;
-	}
+		const int iTaxChangeChance = getTaxRaiseChance(kColony);
 
-	int iChange = iNewTaxRate - iOldTaxRate;
-	if(iChange > 0)
-	{
-		if(kColony.isHuman())
+		if (iTaxChangeChance <= 0)
+			continue; // no chance of a tax increase for this colony
+
+		if (GC.getGameINLINE().getSorenRandNum(1000, "Tax rate increase") >= iTaxChangeChance)
+			continue; //Nah, we don't feel like increasing the tax right away
+
+		FAssert(kColony.hasHighestTradedYield());
+
+		const int iOldTaxRate = kColony.getTaxRate();
+		int iAttemptedNewTaxRate = iOldTaxRate + 1 + GC.getGameINLINE().getSorenRandNum(GLOBAL_DEFINE_TAX_RATE_MAX_INCREASE, "Tax Rate Increase");
+		int iNewTaxRate = kColony.NBMOD_GetNewTaxRate(iAttemptedNewTaxRate);
+
+		if (!kColony.isHuman())
 		{
-			kColony.taxIncreaseDiploCall(iOldTaxRate, iNewTaxRate, iChange);
+			int iAIMaxTaxRate = GC.getHandicapInfo(getHandicapType()).getAIMaxTaxrate();
+			if (iNewTaxRate > iAIMaxTaxRate)
+				iNewTaxRate = iAIMaxTaxRate;
 		}
-		else
+
+		if( iNewTaxRate > 99 )
 		{
-			kColony.changeTaxRate(iChange);
+			FAssertMsg(false, "Tax Rate is over 99% - should never happen.");
+			iNewTaxRate = 99;
+		}
+
+		int iChange = iNewTaxRate - iOldTaxRate;
+		if(iChange > 0)
+		{
+			if(kColony.isHuman())
+			{
+				kColony.taxIncreaseDiploCall(iOldTaxRate, iNewTaxRate, iChange);
+			}
+			else
+			{
+				kColony.changeTaxRate(iChange);
+			}
 		}
 	}
 
@@ -21473,7 +23164,7 @@ void CvPlayer::hurry(HurryTypes eHurry, int iIndex)
 			OOS_LOG("hurry gold", getHurryGold(eHurry, iIndex));
 			if (gPlayerLogLevel >= 1) logWTP(WTP_LOG_BUY, getID(), " WTP buy: Player %d (%S) turn %d hurries immigrant %S (dock %d) for %d gold (gold before %d)",
 				getID(), getCivilizationDescription(0), GC.getGameINLINE().getGameTurn(), GC.getUnitInfo(getDocksNextUnit(iIndex)).getDescription(), iIndex, getHurryGold(eHurry, iIndex), getGold());
-			changeGold(-getHurryGold(eHurry, iIndex));
+			{ WtpLedgerScope kLedger(WTP_LEDGER_UNITS, -1, -1, getParent()); changeGold(-getHurryGold(eHurry, iIndex)); } // WTP: the ledger of the treasury
 
 			int iMissingCrosses = immigrationThreshold() - getCrossesStored();
 			changeCrossesStored(iMissingCrosses);
@@ -21526,10 +23217,10 @@ int CvPlayer::getHurryGold(HurryTypes eHurry, int iIndex) const
 
 	if (!isHuman())
 	{
-		iMaxBuyPriceHurry *= GC.getHandicapInfo(GC.getGameINLINE().getHandicapType()).getAITrainPercent();
+		iMaxBuyPriceHurry *= wtpAiBonusPercent(GC.getHandicapInfo(GC.getGameINLINE().getHandicapType()).getAITrainPercent(), WTP_AIBONUS_UNITS);
 		iMaxBuyPriceHurry /= 100;
 
-		iMaxBuyPriceHurry *= std::max(0, ((GC.getHandicapInfo(GC.getGameINLINE().getHandicapType()).getAIPerEraModifier() * getCurrentEra()) + 100));
+		iMaxBuyPriceHurry *= std::max(0, ((wtpAiBonusEra(GC.getHandicapInfo(GC.getGameINLINE().getHandicapType()).getAIPerEraModifier(), WTP_AIBONUS_UNITS) * getCurrentEra()) + 100));
 		iMaxBuyPriceHurry /= 100;
 	}
 
@@ -21617,14 +23308,14 @@ bool CvPlayer::buyLand(CvPlot* pPlot, bool bFree)
 		if (!GET_TEAM(pPlot->getTeam()).isAtWar(getTeam()))
 		{
 			OOS_LOG("buy land war", pPlot->getTeam());
-			GET_PLAYER(eOldOwner).changeGold((iGoldCost * GC.getDefineINT("BUY_PLOT_SELLER_INCOME_PERCENT")) / 100);
+			{ WtpLedgerScope kLedger(WTP_LEDGER_LAND, -1, -1, getID()); GET_PLAYER(eOldOwner).changeGold((iGoldCost * GC.getDefineINT("BUY_PLOT_SELLER_INCOME_PERCENT")) / 100); } // WTP: the ledger of the treasury
 			GET_PLAYER(getID()).AI_changeGoldTradedTo(eOldOwner, iGoldCost);
 		}
 	}
 
 	OOS_LOG("buy land", iGoldCost);
 	pPlot->changeCulture(getID(), iCulture, true);
-	changeGold(-iGoldCost);
+	{ WtpLedgerScope kLedger(WTP_LEDGER_LAND, -1, -1, eOldOwner); changeGold(-iGoldCost); } // WTP: the ledger of the treasury
 	return true;
 }
 
@@ -22167,7 +23858,7 @@ void CvPlayer::changeProfessionEurope(int iUnitId, ProfessionTypes eProfession)
 		}
 		pUnit->setProfession(eProfession);
 		OOS_LOG_3("change profession Europe", getTypeStr(eProfession), iCost);
-		changeGold(-iCost);
+		{ WtpLedgerScope kLedger(WTP_LEDGER_TRAINING, -1, -1, getParent()); changeGold(-iCost); } // WTP: the ledger of the treasury
 		gDLL->getInterfaceIFace()->setDirty(EuropeScreen_DIRTY_BIT, true);
 	}
 }
@@ -23384,8 +25075,8 @@ void CvPlayer::checkForNativeSlaves()
 
 							//exchanging gold
 							OOS_LOG("CvPlayer::checkForNativeSlaves AI", totalslaveprice);
-							potentialSlavePlayer.changeGold(totalslaveprice);
-							changeGold(-totalslaveprice);
+							{ WtpLedgerScope kLedger(WTP_LEDGER_UNITS, -1, -1, getID()); potentialSlavePlayer.changeGold(totalslaveprice); } // WTP: the ledger of the treasury
+							{ WtpLedgerScope kLedger(WTP_LEDGER_UNITS, -1, -1, potentialSlavePlayer.getID()); changeGold(-totalslaveprice); } // WTP: the ledger of the treasury
 							m_iTimerNativeSlave = GC.getTIMER_NATIVE_SLAVE() * gamespeedMod / 100; // WTP, ray, small correction in balancing
 
 							//creating unit
@@ -23504,9 +25195,9 @@ void CvPlayer::checkForAfricanSlaves()
 				}
 				//pay the king
 				OOS_LOG("CvPlayer::checkForAfricanSlaves AI", totalslavesprice);
-				King.changeGold(totalslavesprice);
+				{ WtpLedgerScope kLedger(WTP_LEDGER_UNITS, -1, -1, getID()); King.changeGold(totalslavesprice); } // WTP: the ledger of the treasury
 				King.AI_changeAttitudeExtra(getID(), 1);
-				changeGold(-totalslavesprice);
+				{ WtpLedgerScope kLedger(WTP_LEDGER_UNITS, -1, -1, King.getID()); changeGold(-totalslavesprice); } // WTP: the ledger of the treasury
 				m_iTimerAfricanSlaves = GC.getTIMER_AFRICAN_SLAVE()*gamespeedMod / 200; // African Slaves offered more frequently to AI
 			}
 		}
@@ -23612,9 +25303,9 @@ void CvPlayer::checkForPrisonsCrowded()
 				}
 				//pay the king
 				OOS_LOG("CvPlayer::checkForPrisonsCrowded AI", totalprisonersprice);
-				King.changeGold(totalprisonersprice);
+				{ WtpLedgerScope kLedger(WTP_LEDGER_UNITS, -1, -1, getID()); King.changeGold(totalprisonersprice); } // WTP: the ledger of the treasury
 				King.AI_changeAttitudeExtra(getID(), 1);
-				changeGold(-totalprisonersprice);
+				{ WtpLedgerScope kLedger(WTP_LEDGER_UNITS, -1, -1, King.getID()); changeGold(-totalprisonersprice); } // WTP: the ledger of the treasury
 				m_iTimerPrisonsCrowded = GC.getTIMER_PRISONS_CROWDED()*gamespeedMod/100;
 			}
 		}
@@ -23715,9 +25406,9 @@ void CvPlayer::checkForRevolutionaryNoble()
 				NobleUnit = initUnit(NobleType, GC.getUnitInfo(NobleType).getDefaultProfession(), locationToAppear->coord(), NO_UNITAI);
 				//pay the king
 				OOS_LOG("CvPlayer::checkForRevolutionNoble AI", pricetopay);
-				GET_PLAYER(getParent()).changeGold(pricetopay);
+				{ WtpLedgerScope kLedger(WTP_LEDGER_UNITS, -1, -1, getID()); GET_PLAYER(getParent()).changeGold(pricetopay); } // WTP: the ledger of the treasury
 				GET_PLAYER(getParent()).AI_changeAttitudeExtra(getID(), 5);
-				changeGold(-pricetopay);
+				{ WtpLedgerScope kLedger(WTP_LEDGER_UNITS, -1, -1, getParent()); changeGold(-pricetopay); } // WTP: the ledger of the treasury
 				m_iTimerRevolutionaryNoble = GC.getTIMER_REVOLUTIONARY_NOBLE()*gamespeedMod/100;
 			}
 		}
@@ -23833,8 +25524,8 @@ void CvPlayer::checkForBishop()
 				BishopUnit = initUnit(BishopType, GC.getUnitInfo(BishopType).getDefaultProfession(), locationToAppear->coord(), NO_UNITAI);
 				//pay the king
 				OOS_LOG("CvPlayer::checkForBishop AI", pricetopay);
-				Church.changeGold(pricetopay);
-				changeGold(-pricetopay);
+				{ WtpLedgerScope kLedger(WTP_LEDGER_UNITS, -1, -1, getID()); Church.changeGold(pricetopay); } // WTP: the ledger of the treasury
+				{ WtpLedgerScope kLedger(WTP_LEDGER_UNITS, -1, -1, Church.getID()); changeGold(-pricetopay); } // WTP: the ledger of the treasury
 				m_iTimerBishop = GC.getTIMER_BISHOP()*gamespeedMod/100;
 			}
 		}
@@ -24189,7 +25880,7 @@ void CvPlayer::checkForStealingImmigrant()
 				}
 
 				OOS_LOG("CvPlayer::checkForStealingImmigrants AI", priceStealingImmigrant);
-				changeGold(-priceStealingImmigrant);
+				{ WtpLedgerScope kLedger(WTP_LEDGER_UNITS, -1, -1, getParent()); changeGold(-priceStealingImmigrant); } // WTP: the ledger of the treasury
 			}
 		}
 	}
@@ -24321,7 +26012,7 @@ void CvPlayer::checkForSmugglers()
 			SmugglingShipUnit = initUnit(SmugglingShipType, GC.getUnitInfo(SmugglingShipType).getDefaultProfession(), locationToAppear->coord(), NO_UNITAI);
 			//pay
 			OOS_LOG("CvPlayer::checkForSmugglers AI", pricetopay);
-			changeGold(-pricetopay);
+			{ WtpLedgerScope kLedger(WTP_LEDGER_UNITS); changeGold(-pricetopay); } // WTP: the ledger of the treasury
 			m_iTimerSmugglingShip = GC.getTIMER_SMUGGLING_SHIP()*gamespeedMod/100;
 		}
 	}
@@ -24406,7 +26097,7 @@ void CvPlayer::checkForRangers()
 				CvUnit* RangerUnit = initUnit(RangerType, GC.getUnitInfo(RangerType).getDefaultProfession(), locationToAppear->coord(), NO_UNITAI);
 				//pay
 				OOS_LOG("CvPlayer::checkForRangers AI", pricetopay);
-				changeGold(-pricetopay);
+				{ WtpLedgerScope kLedger(WTP_LEDGER_UNITS); changeGold(-pricetopay); } // WTP: the ledger of the treasury
 			}
 		}
 	}
@@ -24529,7 +26220,7 @@ void CvPlayer::checkForConquistadors()
 					ConquistadorUnit = initUnit(ConquistadorType, GC.getUnitInfo(ConquistadorType).getDefaultProfession(), locationToAppear->coord(), NO_UNITAI);
 					//pay
 					OOS_LOG("CvPlayer::checkForConquistadors AI", pricetopay);
-					changeGold(-iMercPriceAI);
+					{ WtpLedgerScope kLedger(WTP_LEDGER_UNITS); changeGold(-iMercPriceAI); } // WTP: the ledger of the treasury
 				}
 			}
 		}
@@ -24670,7 +26361,7 @@ void CvPlayer::checkForPirates()
 			PirateShipUnit = initUnit(PirateShipType, GC.getUnitInfo(PirateShipType).getDefaultProfession(), locationToAppear->coord(), NO_UNITAI);
 			//pay
 			OOS_LOG("CvPlayer::checkForPirates AI", pricetopay);
-			changeGold(-pricetopay);
+			{ WtpLedgerScope kLedger(WTP_LEDGER_UNITS); changeGold(-pricetopay); } // WTP: the ledger of the treasury
 			m_iTimerPirates = GC.getTIMER_PIRATES() * GC.getGameSpeedInfo(GC.getGameINLINE().getGameSpeedType()).getTrainPercent() / 100;
 		}
 	}
@@ -24925,7 +26616,7 @@ void CvPlayer::checkForRoyalIntervention()
 			if (getGold() > iGoldModifiedByAttitude)
 			{
 				OOS_LOG("CvPlayer::checkForRoyalIntervention AI", iGoldModifiedByAttitude);
-				changeGold(-iGoldModifiedByAttitude);
+				{ WtpLedgerScope kLedger(WTP_LEDGER_DEMANDS, -1, -1, getParent()); changeGold(-iGoldModifiedByAttitude); } // WTP: the ledger of the treasury
 			}
 			// otherwise AI needs to accept the tax
 			else
@@ -25335,7 +27026,7 @@ void CvPlayer::checkForContinentalGuard()
 			ContinentalGuardUnit = initUnit(ContinentalGuardType, GC.getUnitInfo(ContinentalGuardType).getDefaultProfession(), locationToAppear->coord(), NO_UNITAI);
 			//pay
 			OOS_LOG("CvPlayer::checkForMortar AI1", pricetopay);
-			changeGold(-pricetopay);
+			{ WtpLedgerScope kLedger(WTP_LEDGER_UNITS); changeGold(-pricetopay); } // WTP: the ledger of the treasury
 			m_iTimerContinentalGuard = GC.getTIMER_CONTINENTAL_GUARD()*gamespeedMod/100;
 		}
 	}
@@ -25452,7 +27143,7 @@ void CvPlayer::checkForMortar()
 			MortarUnit = initUnit(MortarType, GC.getUnitInfo(MortarType).getDefaultProfession(), locationToAppear->coord(), NO_UNITAI);
 			//pay
 			OOS_LOG("CvPlayer::checkForMortar AI2", pricetopay);
-			changeGold(-pricetopay);
+			{ WtpLedgerScope kLedger(WTP_LEDGER_UNITS); changeGold(-pricetopay); } // WTP: the ledger of the treasury
 			m_iTimerMortar = GC.getTIMER_MORTAR()*gamespeedMod/100;
 		}
 	}
@@ -25523,7 +27214,7 @@ void CvPlayer::checkForMilitiaOrUnrest()
 						CvUnit* MilitiaUnit = initUnit(MilitiaType, GC.getUnitInfo(MilitiaType).getDefaultProfession(), pLoopCity->getX_INLINE(), pLoopCity->getY_INLINE(), NO_UNITAI);
 						//pay
 						OOS_LOG("CvPlayer::checkForMilitiaOrUnrest Human get militia", pricetopay);
-						changeGold(-pricetopay);
+						{ WtpLedgerScope kLedger(WTP_LEDGER_UNITS); changeGold(-pricetopay); } // WTP: the ledger of the treasury
 						pLoopCity->changeYieldStored(YIELD_FOOD, -foodQty);
 						// add message
 						CvWString szBuffer = gDLL->getText("TXT_KEY_CITY_LEVIED_MILITIA_FOR_PROTECTION", pLoopCity->getNameKey());
@@ -25553,7 +27244,7 @@ void CvPlayer::checkForMilitiaOrUnrest()
 						CvUnit* MilitiaUnit = initUnit(MilitiaType, GC.getUnitInfo(MilitiaType).getDefaultProfession(), pLoopCity->coord(), NO_UNITAI);
 						//pay
 						OOS_LOG("CvPlayer::checkForMilitiaOrUnrest AI get militia", pricetopay);
-						changeGold(-pricetopay);
+						{ WtpLedgerScope kLedger(WTP_LEDGER_UNITS); changeGold(-pricetopay); } // WTP: the ledger of the treasury
 						pLoopCity->changeYieldStored(YIELD_FOOD, -foodQty);
 					}
 				}
@@ -25641,8 +27332,8 @@ void CvPlayer::checkForChurchContact()
 
 				// pay
 				OOS_LOG("CvPlayer::checkForChurchContact", pricetopay);
-				ChurchPlayer.changeGold(pricetopay);
-				changeGold(-pricetopay);
+				{ WtpLedgerScope kLedger(WTP_LEDGER_DEMANDS, -1, -1, getID()); ChurchPlayer.changeGold(pricetopay); } // WTP: the ledger of the treasury
+				{ WtpLedgerScope kLedger(WTP_LEDGER_DEMANDS, -1, -1, ChurchPlayer.getID()); changeGold(-pricetopay); } // WTP: the ledger of the treasury
 
 				// reset timer
 				m_iTimerChurchDemand = GC.getTIMER_CHURCH_DEMAND() * gamespeedMod /100;
@@ -25878,7 +27569,8 @@ void CvPlayer::initCounterForUsedShipAndForeignImmigrants()
 
 		if (kPlayer.is(CIV_CATEGORY_KING))
 		{
-			bool bParent = getParent() == getID();
+			// WTP: the timer of our own king is the one of the used ships (getParent() == getID() was never true)
+			bool bParent = getParent() == ePlayer;
 			m_em_TimerUsedShipsAndImmigrants.set(ePlayer, bParent ? iFirstTurnForNewShips : iFirstTurnForForeignImmigrants);
 		}
 	}
@@ -25924,6 +27616,12 @@ void CvPlayer::doAILogicforUsedShipDeals()
 			}
 		}
 	}
+
+	// WTP: a warship that carries goods and colonists in peace (unit AI transport) is a warship still, as in the AI's other
+	// purchases; counted as a transport it made the AI buy one used warship after the other
+	const int iWarshipsAsTransports = GET_PLAYER(getID()).AI_numWarshipsAsTransports();
+	iNumTransportShips -= iWarshipsAsTransports;
+	iNumCombatShips += iWarshipsAsTransports;
 
 	// we count the Cities
 	int iNumCities = getNumCities();
@@ -25978,8 +27676,13 @@ void CvPlayer::doAILogicforUsedShipDeals()
 	// also reset the counter so AI will also have to wait for next bargain
 	if (bShipShouldBeAcquired)
 	{
+		if (gPlayerLogLevel >= 1) logWTP(WTP_LOG_BUY, getID(), "WTP decision: Player %d (%S) turn %d buys the used ship %S for %d gold (gold %d): %d transports, %d warships, %d colonies",
+			getID(), getCivilizationDescription(0), GC.getGameINLINE().getGameTurn(), GC.getUnitInfo(eUnit).getDescription(), iShipPrice, getGold(),
+			iNumTransportShips, iNumCombatShips, iNumCities);
 		acquireUsedShip(eShipClassTypeID, iShipPrice);
-		resetCounterForUsedShipDeals(getID());
+		// WTP: the timer is kept per king (isKingWillingToTradeUsedShips checks the one of our parent); with getID() the AI's
+		// own entry was set and it could buy a used ship every turn (the Swedes bought war caravels in turns 66 and 67)
+		resetCounterForUsedShipDeals(getParent());
 	}
 }
 
@@ -26048,7 +27751,7 @@ void CvPlayer::acquireUsedShip(UnitClassTypes iUsedShipClassType, int iPrice)
 			OOS_LOG_3("CvPlayer::acquireUsedShip", getTypeStr(eUnit), iPrice);
 
 			// we pay the Gold
-			changeGold(-iPrice);
+			{ WtpLedgerScope kLedger(WTP_LEDGER_UNITS); changeGold(-iPrice); } // WTP: the ledger of the treasury
 
 			// we post a message
 			CvWString szBuffer;
@@ -26186,7 +27889,7 @@ bool CvPlayer::isForeignKingWillingToTradeImmigrants(PlayerTypes eKing) const
 	}
 
 	// we need to check that we are not at war with its Colonies
-	if (GET_TEAM(getTeam()).isAtWar(kKing.getColonyPlayer()->getTeam()))
+	if (kKing.getColonyPlayer() != NULL && GET_TEAM(getTeam()).isAtWar(kKing.getColonyPlayer()->getTeam()))
 	{
 		return false;
 	}
@@ -26313,7 +28016,7 @@ void CvPlayer::acquireForeignImmigrant(UnitClassTypes iForeignImmigrantClassType
 	}
 
 	// we pay the Gold
-	changeGold(-iPrice);
+	{ WtpLedgerScope kLedger(WTP_LEDGER_UNITS); changeGold(-iPrice); } // WTP: the ledger of the treasury
 
 	// check the Colonization Specific Unit
 	UnitTypes eUnit = (UnitTypes)GC.getCivilizationInfo(getCivilizationType()).getCivilizationUnits(iForeignImmigrantClassType);
@@ -27585,3 +29288,778 @@ int CvPlayer::calculateEuropeTravelTime(EuropeTypes eEurope) const
 }
 
 
+
+// WTP: diplomacy screen: the option "show their land on the map" (python, CvDiplomacy.py). The camera cannot be used: while a diplomacy screen of an AI contact
+// is open (turn change), the game does not redraw the map behind it. So the click puts a message into the message panel (top priority, yellow of the units,
+// with sound): which settlement of the speaking player is nearest to one of the colonies of the active player, how far and in which direction. Clicking the
+// message moves the camera to that settlement (once the screen is closed). Only settlements that the active team has seen itself count
+// (CvCity::isRevealed), not those that merely lie on land seen earlier.
+
+// the settlement of the player that is nearest to a colony of the active player (plots, as the game counts them); pOwnCity gets that colony.
+// NULL if there is none (a king has no cities, nothing seen yet, the active player has no colony).
+static const CvCity* wtpFindNearestSettlement(PlayerTypes ePlayer, const CvCity** ppOwnCity)
+{
+	*ppOwnCity = NULL;
+	if (ePlayer < 0 || ePlayer >= MAX_PLAYERS)
+	{
+		return NULL;
+	}
+	const CvPlayer& kTarget = GET_PLAYER(ePlayer);
+	const CvPlayer& kActive = GET_PLAYER(GC.getGameINLINE().getActivePlayer());
+	const TeamTypes eActiveTeam = GC.getGameINLINE().getActiveTeam();
+	const CvCity* pBest = NULL;
+	int iBestDistance = MAX_INT;
+	int iLoop;
+	for (CvCity* pOwn = kActive.firstCity(&iLoop); pOwn != NULL; pOwn = kActive.nextCity(&iLoop))
+	{
+		int iLoop2;
+		for (CvCity* pOther = kTarget.firstCity(&iLoop2); pOther != NULL; pOther = kTarget.nextCity(&iLoop2))
+		{
+			// the city itself must be known to the team (set when a unit of the team saw it), not only the land below it: land that was seen earlier stays
+			// revealed, but a settlement founded there since is unknown until a unit of the team is in sight of it again
+			if (!pOther->isRevealed(eActiveTeam, false))
+			{
+				continue;
+			}
+			const int iDistance = plotDistance(pOwn->getX_INLINE(), pOwn->getY_INLINE(), pOther->getX_INLINE(), pOther->getY_INLINE());
+			if (iDistance < iBestDistance)
+			{
+				iBestDistance = iDistance;
+				pBest = pOther;
+				*ppOwnCity = pOwn;
+			}
+		}
+	}
+	return pBest;
+}
+
+// All settlements of the player that the active team knows also blink on the minimap (bottom left) for a few seconds, as the active units do: the map itself
+// is not redrawn while the diplomacy screen is open. Each settlement and the four plots next to it (a small cross, so that it is seen on the small map) are
+// drawn in the yellow of the units and in the normal color in turns, from the game loop (wtpDiplomacyMinimapTick, called every frame by CvGame::update).
+// With a request for help against another nation the settlements of the possible enemy blink too (see wtpDiplomacyShowEnemy).
+static std::vector<std::pair<int, int> > s_aWtpBlinkSpots;
+static DWORD s_dwWtpBlinkEnd = 0;
+static bool s_bWtpBlinkOn = false;
+// the settlements of the possible enemy (the request of the partner to join a war or to stop trading, see wtpDiplomacyShowEnemy): they blink in the color of the attitude
+// of the enemy to the player and in red, in turns (never in the normal color); drawn as an X (the settlements of the partner as a cross)
+static std::vector<std::pair<int, int> > s_aWtpBlinkEnemySpots;
+static int s_iWtpEnemyColor = -1; // the color type of the attitude
+
+// paints a spot list: each settlement and its 4 neighbours (a cross, or an X with the 4 corners: bX); iColor < 0: the normal minimap color
+static void wtpPaintBlinkSpots(const std::vector<std::pair<int, int> >& aSpots, int iColor, bool bX)
+{
+	for (size_t i = 0; i < aSpots.size(); ++i)
+	{
+		for (int iDX = -1; iDX <= 1; ++iDX)
+		{
+			for (int iDY = -1; iDY <= 1; ++iDY)
+			{
+				if (bX ? ((iDX == 0) != (iDY == 0)) : (iDX != 0 && iDY != 0))
+				{
+					continue; // the cross: not the corners; the X: not the 4 neighbours (the middle and the corners)
+				}
+				CvPlot* pLoopPlot = plotXY(aSpots[i].first, aSpots[i].second, iDX, iDY);
+				if (pLoopPlot == NULL)
+				{
+					continue;
+				}
+				if (iColor >= 0)
+				{
+					gDLL->getInterfaceIFace()->setMinimapColor(MINIMAPMODE_TERRITORY, pLoopPlot->getX_INLINE(), pLoopPlot->getY_INLINE(), (ColorTypes)iColor, 1.0f);
+				}
+				else
+				{
+					pLoopPlot->updateMinimapColor();
+				}
+			}
+		}
+	}
+}
+
+// the phase of the blinking: 0 = the normal minimap colors everywhere (the end), 1 = the partner in yellow and the enemy in the color of its attitude, 2 = the partner in
+// the normal color and the enemy in red
+static void wtpSetBlinkSpot(int iPhase)
+{
+	if (s_aWtpBlinkSpots.empty() && s_aWtpBlinkEnemySpots.empty())
+	{
+		return;
+	}
+	wtpPaintBlinkSpots(s_aWtpBlinkSpots, (iPhase == 1) ? (int)COLOR_UNIT_TEXT : -1, false);
+	int iEnemyColor = -1;
+	if (iPhase == 1)
+	{
+		iEnemyColor = s_iWtpEnemyColor;
+	}
+	else if (iPhase == 2)
+	{
+		iEnemyColor = GC.getInfoTypeForString("COLOR_RED");
+	}
+	wtpPaintBlinkSpots(s_aWtpBlinkEnemySpots, iEnemyColor, true);
+	gDLL->getInterfaceIFace()->setDirty(MinimapSection_DIRTY_BIT, true);
+}
+
+void wtpDiplomacyMinimapTick()
+{
+	if (s_aWtpBlinkSpots.empty() && s_aWtpBlinkEnemySpots.empty())
+	{
+		return;
+	}
+	const DWORD dwNow = GetTickCount();
+	if ((long)(dwNow - s_dwWtpBlinkEnd) >= 0)
+	{
+		// the end: the normal colors again
+		wtpSetBlinkSpot(0);
+		s_aWtpBlinkSpots.clear();
+		s_aWtpBlinkEnemySpots.clear();
+		return;
+	}
+	// every 350 ms the other phase
+	const bool bOn = ((dwNow / 350) % 2) == 0;
+	if (bOn != s_bWtpBlinkOn)
+	{
+		s_bWtpBlinkOn = bOn;
+		wtpSetBlinkSpot(bOn ? 1 : 2);
+	}
+}
+
+// python (CyGame): is there a settlement of this player to name (so the option is offered)
+bool wtpDiplomacyPlaceAvailable(int iPlayer)
+{
+	const CvCity* pOwn = NULL;
+	return wtpFindNearestSettlement((PlayerTypes)iPlayer, &pOwn) != NULL;
+}
+
+// python (CyGame): the player clicked the option: the message with the nearest settlement of the partner
+void wtpDiplomacyShowPlace(int iPlayer)
+{
+	const CvCity* pOwn = NULL;
+	const CvCity* pOther = wtpFindNearestSettlement((PlayerTypes)iPlayer, &pOwn);
+	if (pOther == NULL || pOwn == NULL)
+	{
+		return;
+	}
+	// the direction as the compass sees it (north = up on the map): 8 sectors of 45 degrees, 0 = north, then clockwise
+	const int iDX = dxWrap(pOther->getX_INLINE() - pOwn->getX_INLINE());
+	const int iDY = dyWrap(pOther->getY_INLINE() - pOwn->getY_INLINE());
+	int iSector = 0;
+	if (iDX != 0 || iDY != 0)
+	{
+		const float fAngle = atan2f((float)iDX, (float)iDY) * 180.0f / 3.14159265f; // 0 = north, 90 = east
+		iSector = ((int)floorf((fAngle + 22.5f) / 45.0f) + 8) % 8;
+	}
+	// the message only once per turn and partner (a further click on the option starts only the blinking again)
+	static int s_iWtpMessageTurn = -1;
+	static int s_iWtpMessagePlayer = -1;
+	const bool bWriteMessage = (s_iWtpMessageTurn != GC.getGameINLINE().getGameTurn() || s_iWtpMessagePlayer != iPlayer);
+	if (bWriteMessage)
+	{
+	s_iWtpMessageTurn = GC.getGameINLINE().getGameTurn();
+	s_iWtpMessagePlayer = iPlayer;
+	const CvPlayer& kSpeaker = GET_PLAYER((PlayerTypes)iPlayer);
+	const CvWString szDirectionKey = CvWString::format(L"TXT_KEY_WTP_DIPLO_DIRECTION_%d", iSector);
+	const CvWString szDirection = gDLL->getText(szDirectionKey);
+	// the message is yellow; the two names of the settlements stay white, the leader and the nation have the color of the player (the yellow is opened
+	// again behind each of them)
+	const CvWString szWhite(L"<color=255,255,255,255>");
+	const CvWString szBackToYellow(L"</color><color=255,255,0,255>");
+	const CvWString szOtherName = szWhite + pOther->getName() + szBackToYellow;
+	const CvWString szOwnName = szWhite + pOwn->getName() + szBackToYellow;
+	// the leader and the nation of the speaker in the color of the player
+	const CvWString szPlayerColor = CvWString::format(L"<color=%d,%d,%d,%d>", kSpeaker.getPlayerTextColorR(), kSpeaker.getPlayerTextColorG(), kSpeaker.getPlayerTextColorB(), kSpeaker.getPlayerTextColorA());
+	const CvWString szSpeakerName = szPlayerColor + kSpeaker.getName() + szBackToYellow;
+	const CvWString szSpeakerCiv = szPlayerColor + kSpeaker.getCivilizationShortDescription() + szBackToYellow;
+	CvWString szText = gDLL->getText("TXT_KEY_WTP_DIPLO_NEAREST_SETTLEMENT", szSpeakerName.GetCString(), szSpeakerCiv.GetCString(), szOtherName.GetCString(),
+		plotDistance(pOwn->getX_INLINE(), pOwn->getY_INLINE(), pOther->getX_INLINE(), pOther->getY_INLINE()), szDirection.GetCString(), szOwnName.GetCString());
+	// on the same continuous landmass as the colony it is measured from, or across the water
+	szText += L" " + gDLL->getText((pOwn->plot()->getArea() == pOther->plot()->getArea()) ? "TXT_KEY_WTP_DIPLO_SAME_LAND" : "TXT_KEY_WTP_DIPLO_OTHER_LAND");
+	// the panel shows the message in the yellow of the units only if the text itself carries the color (as the world news of the pressed village)
+	szText = CvWString(L"<color=255,255,0,255>") + szText + CvWString(L"</color>");
+	WtpHudMessages::setPriority(true); // shown at the top of the message panel
+	gDLL->UI().addPlayerMessage(GC.getGameINLINE().getActivePlayer(), false, GC.getEVENT_MESSAGE_TIME(), szText, "AS2D_POSITIVE_DINK", MESSAGE_TYPE_MINOR_EVENT, NULL,
+		COLOR_UNIT_TEXT, pOther->getX_INLINE(), pOther->getY_INLINE(), true, true);
+	WtpHudMessages::setPriority(false);
+	}
+	// the blinking on the minimap (6 seconds, started again with each click): all settlements of the partner that the active team knows (as for the nearest one above: CvCity::isRevealed);
+	// spots that blink already get their normal colors back first
+	wtpSetBlinkSpot(0);
+	s_aWtpBlinkSpots.clear();
+	s_aWtpBlinkEnemySpots.clear();
+	const TeamTypes eActiveTeam = GC.getGameINLINE().getActiveTeam();
+	int iLoop;
+	for (CvCity* pCity = GET_PLAYER((PlayerTypes)iPlayer).firstCity(&iLoop); pCity != NULL; pCity = GET_PLAYER((PlayerTypes)iPlayer).nextCity(&iLoop))
+	{
+		if (pCity->isRevealed(eActiveTeam, false))
+		{
+			s_aWtpBlinkSpots.push_back(std::make_pair(pCity->getX_INLINE(), pCity->getY_INLINE()));
+		}
+	}
+	s_dwWtpBlinkEnd = GetTickCount() + 6000;
+	s_bWtpBlinkOn = false;
+}
+
+// python (CyGame): the partner asks for help against another nation (join its war, stop trading with it: AI_DIPLOCOMMENT_JOIN_WAR / STOP_TRADING, the data of the
+// request is the team of the possible enemy): its settlements that the active team knows blink on the minimap with the ones of the partner (called after
+// wtpDiplomacyShowPlace, it keeps the blinking time), in turns in the color of the attitude of the enemy to the active player and in red. The colors of the attitude:
+// friendly and pleased green, cautious white, annoyed and furious magenta (red is the other color of the blinking).
+void wtpDiplomacyShowEnemy(int iEnemyTeam)
+{
+	if (iEnemyTeam < 0 || iEnemyTeam >= MAX_TEAMS || s_aWtpBlinkSpots.empty())
+	{
+		return;
+	}
+	const TeamTypes eActiveTeam = GC.getGameINLINE().getActiveTeam();
+	const PlayerTypes eActivePlayer = GC.getGameINLINE().getActivePlayer();
+	AttitudeTypes eAttitude = ATTITUDE_CAUTIOUS;
+	bool bAttitudeFound = false;
+	CvWString szEnemyName;
+	for (int iPlayer = 0; iPlayer < MAX_PLAYERS; ++iPlayer)
+	{
+		CvPlayer& kEnemy = GET_PLAYER((PlayerTypes)iPlayer);
+		if (!kEnemy.isAlive() || kEnemy.getTeam() != (TeamTypes)iEnemyTeam || (PlayerTypes)iPlayer == eActivePlayer)
+		{
+			continue;
+		}
+		if (!bAttitudeFound)
+		{
+			// (the leader of the team: the first player of it that is alive)
+			eAttitude = kEnemy.AI_getAttitude(eActivePlayer);
+			bAttitudeFound = true;
+		}
+		int iLoop;
+		for (CvCity* pCity = kEnemy.firstCity(&iLoop); pCity != NULL; pCity = kEnemy.nextCity(&iLoop))
+		{
+			// only the settlements that the active team knows (as for the ones of the partner): a settlement on land that is known, but that was founded later and
+			// not seen yet, is not given away
+			if (pCity->isRevealed(eActiveTeam, false))
+			{
+				s_aWtpBlinkEnemySpots.push_back(std::make_pair(pCity->getX_INLINE(), pCity->getY_INLINE()));
+			}
+		}
+		szEnemyName = kEnemy.getCivilizationShortDescription();
+	}
+	if (s_aWtpBlinkEnemySpots.empty())
+	{
+		// nothing to show: say so (otherwise it looks as if the function does not work)
+		WtpHudMessages::setPriority(true);
+		gDLL->UI().addPlayerMessage(eActivePlayer, false, GC.getEVENT_MESSAGE_TIME(), gDLL->getText("TXT_KEY_WTP_DIPLO_ENEMY_UNKNOWN", szEnemyName.GetCString()),
+			"AS2D_POSITIVE_DINK", MESSAGE_TYPE_MINOR_EVENT, NULL, COLOR_UNIT_TEXT, -1, -1, false, false);
+		WtpHudMessages::setPriority(false);
+		return;
+	}
+	const char* szColor = "COLOR_WHITE";
+	if (eAttitude == ATTITUDE_FRIENDLY || eAttitude == ATTITUDE_PLEASED)
+	{
+		szColor = "COLOR_GREEN";
+	}
+	else if (eAttitude == ATTITUDE_ANNOYED || eAttitude == ATTITUDE_FURIOUS)
+	{
+		szColor = "COLOR_MAGENTA";
+	}
+	s_iWtpEnemyColor = GC.getInfoTypeForString(szColor);
+	s_bWtpBlinkOn = false;
+}
+
+// WTP: a transport of this player was killed or captured by an enemy (see CvUnit::noteTransportLost)
+void CvPlayer::noteTransportLost(bool bSea, int iAmount, int iValue)
+{
+	if (m_aiTsLoss.size() < (size_t)NUM_TSL)
+	{
+		m_aiTsLoss.resize(NUM_TSL, 0);
+	}
+	const int iFirst = bSea ? TSL_SEA_COUNT : TSL_LAND_COUNT;
+	m_aiTsLoss[iFirst] += 1;
+	m_aiTsLoss[iFirst + 1] += iAmount;
+	m_aiTsLoss[iFirst + 2] += iValue;
+}
+
+int CvPlayer::getTransportLoss(int iIndex, bool bRecent) const
+{
+	if (iIndex < 0 || iIndex >= (int)m_aiTsLoss.size())
+	{
+		return 0;
+	}
+	int iValue = m_aiTsLoss[iIndex];
+	if (bRecent && iIndex < (int)m_aiTsLossSnapPrev.size())
+	{
+		iValue -= m_aiTsLossSnapPrev[iIndex];
+	}
+	return iValue;
+}
+
+void CvPlayer::rollTransportLossStats()
+{
+	const int iStep = wtpStatsRecentStep(m_iTsLossRecentBlock);
+	wtpStatsRecentApply(iStep, m_aiTsLoss, m_aiTsLossSnapCur, m_aiTsLossSnapPrev);
+}
+
+// WTP: at the start of the turn of the player: when a new block of turns has begun, the treasury (that of the end of the block that just ended) is added to the
+// history. Blocks in which the player was not looked at get 0 (no value). Called once per turn for every player (see doTurn); natives and kings are left out.
+void CvPlayer::noteMilitaryUpkeep(int iPaid, int iUnits)
+{
+	if (!isHumanOrAutoplay())
+	{
+		return;
+	}
+	if ((int)m_aiUpkeepNow.size() < UPH_SIZE)
+	{
+		m_aiUpkeepNow.resize(UPH_SIZE, 0);
+	}
+	m_aiUpkeepNow[UPH_GOLD] += iPaid;
+	m_aiUpkeepNow[UPH_UNITS] += iUnits;
+	m_aiUpkeepNow[UPH_TURNS] += 1;
+}
+
+int CvPlayer::getUpkeepHistoryCurrent(int iValue) const
+{
+	if (iValue < 0 || iValue >= UPH_SIZE || iValue >= (int)m_aiUpkeepNow.size())
+	{
+		return 0;
+	}
+	return m_aiUpkeepNow[iValue] - (iValue < (int)m_aiUpkeepBase.size() ? m_aiUpkeepBase[iValue] : 0);
+}
+
+void CvPlayer::rollUpkeepHistory()
+{
+	std::vector<int> aiNow = m_aiUpkeepNow;
+	aiNow.resize(UPH_SIZE, 0);
+	wtpStatsRollHistory(aiNow, m_aiUpkeepBase, m_aiUpkeepHistory, m_iUpkeepHistBlock, UPH_SIZE);
+}
+
+void CvPlayer::recordGrowthStats()
+{
+	if (isNative() || isEurope() || !isHumanOrAutoplay())
+	{
+		return;
+	}
+	std::vector<int> aiFixed(GSP_SIZE, 0);
+	std::vector<int> aiYields(3 * NUM_YIELD_TYPES, 0); // produced, consumed, stored
+	std::vector<int> aiChains(2 * NUM_YIELD_TYPES * NUM_YIELD_TYPES, 0);
+	std::vector<int> aiCityChains;
+	int iLoop;
+	for (CvCity* pCity = firstCity(&iLoop); pCity != NULL; pCity = nextCity(&iLoop))
+	{
+		++aiFixed[GSP_COLONIES];
+		for (int iUnit = 0; iUnit < pCity->getPopulation(); ++iUnit)
+		{
+			const CvUnit* pUnit = pCity->getPopulationUnitByIndex(iUnit);
+			if (pUnit == NULL)
+			{
+				continue;
+			}
+			++aiFixed[GSP_POP];
+			const ProfessionTypes eProfession = pUnit->getProfession();
+			if (eProfession == NO_PROFESSION || !GC.getProfessionInfo(eProfession).isCitizen())
+			{
+				++aiFixed[GSP_IDLE];
+			}
+			else if (GC.getProfessionInfo(eProfession).isWorkPlot())
+			{
+				++aiFixed[GSP_FIELD];
+			}
+			else
+			{
+				++aiFixed[GSP_BUILDING];
+			}
+		}
+		std::vector<int> aiActual; // (what the colony really produces and consumes: once for the chains and the yields)
+		pCity->getGrowthActualYields(aiActual);
+		pCity->getChainNow(aiCityChains, &aiActual);
+		for (size_t i = 0; i < aiCityChains.size(); ++i)
+		{
+			aiChains[i] += aiCityChains[i];
+		}
+		for (YieldTypes eYield = FIRST_YIELD; eYield < NUM_YIELD_TYPES; ++eYield)
+		{
+			int iProduced = 0;
+			int iConsumed = 0;
+			pCity->getGrowthYieldFigures(eYield, iProduced, iConsumed, &aiActual); // (happiness, law and health: the sums of the colony, see there)
+			aiYields[eYield] += iProduced;
+			aiYields[NUM_YIELD_TYPES + eYield] += iConsumed;
+			aiYields[2 * NUM_YIELD_TYPES + eYield] += pCity->getYieldStored(eYield);
+		}
+	}
+	// WTP: the units outside the colonies (the citizens are counted by the colonies: they are not in the unit list of the player); the goods in the cargo slots of a ship or a
+	// wagon are units of their own (CvUnit::isGoods), they are not counted
+	int iUnitLoop;
+	for (CvUnit* pLoopUnit = firstUnit(&iUnitLoop); pLoopUnit != NULL; pLoopUnit = nextUnit(&iUnitLoop))
+	{
+		if (!pLoopUnit->isGoods())
+		{
+			++aiFixed[GSP_UNITS];
+		}
+	}
+	wtpGrowthRecord(m_aiGsIds, m_aiGsRows, m_iGsLastTurn, GC.getGameINLINE().getGameTurn(), aiFixed, 3, aiYields);
+	wtpGrowthRecord(m_aiGcIds, m_aiGcRows, m_iGcLastTurn, GC.getGameINLINE().getGameTurn(), std::vector<int>(), 2, aiChains, NUM_YIELD_TYPES * NUM_YIELD_TYPES);
+}
+
+std::wstring CvPlayer::getChainHistoryText() const
+{
+	return std::wstring(wtpGrowthText(m_aiGcIds, m_aiGcRows, m_iGcLastTurn, 0, 2).GetCString());
+}
+
+std::wstring CvPlayer::getGrowthHistoryText() const
+{
+	return std::wstring(wtpGrowthText(m_aiGsIds, m_aiGsRows, m_iGsLastTurn, GSP_SIZE, 3).GetCString());
+}
+
+// WTP: the ledger of the treasury (see CvPlayer.h)
+bool CvPlayer::isLedgerPlayer() const
+{
+	return !isNative() && !isEurope() && isHumanOrAutoplay();
+}
+
+void CvPlayer::noteLedger(int iChange)
+{
+	if (iChange == 0 || !isLedgerPlayer())
+	{
+		return;
+	}
+	int iKind = WTP_LEDGER_OTHER;
+	int iCity = -1;
+	int iYield = -1;
+	int iPartner = -1;
+	if (WtpLedgerScope::isSet())
+	{
+		WtpLedgerScope::get(iKind, iCity, iYield, iPartner);
+	}
+	if (iPartner == (int)getID())
+	{
+		iPartner = -1; // (a scope that both sides of a payment share: the partner of the player is the other one)
+	}
+	addLedger(iKind, std::max(0, iChange), std::max(0, -iChange), iCity, iYield, iPartner);
+}
+
+void CvPlayer::noteLedgerTax(int iKind, int iNet, int iTaxPercent, int iCity, int iYield, int iPartner)
+{
+	if (iNet <= 0 || iTaxPercent <= 0 || iTaxPercent >= 100 || !isLedgerPlayer())
+	{
+		return;
+	}
+	// the taxes that were taken from the sale (the gold received is what is left after them)
+	const int iTax = iNet * iTaxPercent / (100 - iTaxPercent);
+	if (iTax <= 0)
+	{
+		return;
+	}
+	addLedger(iKind, iTax, 0, iCity, iYield, iPartner); // (the sale with its taxes)
+	addLedger(WTP_LEDGER_TAX, 0, iTax, iCity, iYield, iPartner);
+}
+
+void CvPlayer::rollLedger()
+{
+	if (!isLedgerPlayer())
+	{
+		return;
+	}
+	ensureLedgerTurn();
+	ensureLedgerBlock();
+}
+
+void CvPlayer::ensureLedgerTurn()
+{
+	const int iTurn = GC.getGameINLINE().getGameTurn();
+	const int iRow = 2 * WTP_LEDGER_NUM;
+	if (m_iLedgerStart < 0)
+	{
+		m_iLedgerStart = iTurn;
+	}
+	if (m_iLedgerTurnLast >= 0 && iTurn <= m_iLedgerTurnLast && !m_aiLedgerTurns.empty())
+	{
+		return; // (the row of this turn is there; an older turn is added to the last row)
+	}
+	int iAdd = 1;
+	if (m_iLedgerTurnLast >= 0 && !m_aiLedgerTurns.empty())
+	{
+		iAdd = std::min(iTurn - m_iLedgerTurnLast, (int)WTP_STATS_HISTORY_BLOCKS); // (turns that were not seen: rows of zeros)
+	}
+	m_aiLedgerTurns.resize(m_aiLedgerTurns.size() + iAdd * iRow, 0);
+	for (std::map<int, std::vector<int> >::iterator it = m_mapLedgerCityTurns.begin(); it != m_mapLedgerCityTurns.end(); ++it)
+	{
+		it->second.resize(it->second.size() + 2 * iAdd, 0);
+	}
+	const int iRows = (int)m_aiLedgerTurns.size() / iRow;
+	if (iRows > WTP_STATS_HISTORY_BLOCKS)
+	{
+		const int iCut = iRows - WTP_STATS_HISTORY_BLOCKS;
+		m_aiLedgerTurns.erase(m_aiLedgerTurns.begin(), m_aiLedgerTurns.begin() + iCut * iRow);
+		for (std::map<int, std::vector<int> >::iterator it = m_mapLedgerCityTurns.begin(); it != m_mapLedgerCityTurns.end(); ++it)
+		{
+			const int iCityCut = std::min((int)it->second.size(), 2 * iCut);
+			it->second.erase(it->second.begin(), it->second.begin() + iCityCut);
+		}
+	}
+	m_iLedgerTurnLast = iTurn;
+}
+
+void CvPlayer::ensureLedgerBlock()
+{
+	const int iNewBlock = GC.getGameINLINE().getGameTurn() / WTP_STATS_RECENT_BLOCK;
+	if (m_iLedgerBlock < 0)
+	{
+		m_iLedgerBlock = iNewBlock;
+		return;
+	}
+	if (iNewBlock <= m_iLedgerBlock)
+	{
+		return;
+	}
+	// the blocks move on: block 0 is the one that runs now, the oldest ones fall out
+	const int iStep = std::min(iNewBlock - m_iLedgerBlock, (int)LEDGER_BLOCKS);
+	for (int iEntry = 0; iEntry + LEDGER_ENTRY <= (int)m_aiLedgerEntries.size(); iEntry += LEDGER_ENTRY)
+	{
+		for (int iBlock = LEDGER_BLOCKS - 1; iBlock >= 0; --iBlock)
+		{
+			const int iFrom = iBlock - iStep;
+			for (int i = 0; i < 2; ++i)
+			{
+				m_aiLedgerEntries[iEntry + 5 + 2 * iBlock + i] = (iFrom >= 0) ? m_aiLedgerEntries[iEntry + 5 + 2 * iFrom + i] : 0;
+			}
+		}
+	}
+	m_iLedgerBlock = iNewBlock;
+}
+
+int CvPlayer::getLedgerEntry(int iKind, int iDim, int iKey)
+{
+	const int iEntries = (int)m_aiLedgerEntries.size() / LEDGER_ENTRY;
+	if ((int)m_mapLedgerIndex.size() != iEntries)
+	{
+		// (after a load: the index is made again)
+		m_mapLedgerIndex.clear();
+		for (int iEntry = 0; iEntry < iEntries; ++iEntry)
+		{
+			const int iPos = iEntry * LEDGER_ENTRY;
+			m_mapLedgerIndex[std::make_pair(m_aiLedgerEntries[iPos] * WTP_LEDGER_DIMS + m_aiLedgerEntries[iPos + 1], m_aiLedgerEntries[iPos + 2])] = iPos;
+		}
+	}
+	const std::pair<int, int> kKey = std::make_pair(iKind * WTP_LEDGER_DIMS + iDim, iKey);
+	std::map<std::pair<int, int>, int>::const_iterator it = m_mapLedgerIndex.find(kKey);
+	if (it != m_mapLedgerIndex.end())
+	{
+		return it->second;
+	}
+	const int iPos = (int)m_aiLedgerEntries.size();
+	m_aiLedgerEntries.resize(iPos + LEDGER_ENTRY, 0);
+	m_aiLedgerEntries[iPos] = iKind;
+	m_aiLedgerEntries[iPos + 1] = iDim;
+	m_aiLedgerEntries[iPos + 2] = iKey;
+	m_mapLedgerIndex[kKey] = iPos;
+	return iPos;
+}
+
+void CvPlayer::addLedger(int iKind, int iIncome, int iExpenses, int iCity, int iYield, int iPartner)
+{
+	if (iIncome == 0 && iExpenses == 0)
+	{
+		return;
+	}
+	if (iKind < 0 || iKind >= WTP_LEDGER_NUM)
+	{
+		iKind = WTP_LEDGER_OTHER;
+	}
+	ensureLedgerTurn();
+	ensureLedgerBlock();
+	m_aiLedgerTotals.resize(2 * WTP_LEDGER_NUM, 0);
+	m_aiLedgerTotals[2 * iKind] += iIncome;
+	m_aiLedgerTotals[2 * iKind + 1] += iExpenses;
+	const int iRowStart = (int)m_aiLedgerTurns.size() - 2 * WTP_LEDGER_NUM;
+	if (iRowStart >= 0)
+	{
+		m_aiLedgerTurns[iRowStart + 2 * iKind] += iIncome;
+		m_aiLedgerTurns[iRowStart + 2 * iKind + 1] += iExpenses;
+	}
+	int aiKeys[WTP_LEDGER_DIMS];
+	aiKeys[WTP_LEDGER_DIM_COLONY] = iCity;
+	aiKeys[WTP_LEDGER_DIM_GOOD] = (iYield >= 0 && iYield < NUM_YIELD_TYPES) ? iYield : -1;
+	aiKeys[WTP_LEDGER_DIM_PARTNER] = iPartner;
+	if (iCity >= 0)
+	{
+		std::vector<int>& aiCity = m_mapLedgerCityTurns[iCity];
+		const int iRows = (int)m_aiLedgerTurns.size() / (2 * WTP_LEDGER_NUM);
+		if ((int)aiCity.size() < 2 * iRows)
+		{
+			aiCity.insert(aiCity.begin(), 2 * iRows - (int)aiCity.size(), 0); // (a new colony: zeros for the turns before)
+		}
+		if (!aiCity.empty())
+		{
+			aiCity[aiCity.size() - 2] += iIncome;
+			aiCity[aiCity.size() - 1] += iExpenses;
+		}
+	}
+	for (int iDim = 0; iDim < WTP_LEDGER_DIMS; ++iDim)
+	{
+		if (aiKeys[iDim] == -1)
+		{
+			continue;
+		}
+		const int iPos = getLedgerEntry(iKind, iDim, aiKeys[iDim]);
+		m_aiLedgerEntries[iPos + 3] += iIncome;
+		m_aiLedgerEntries[iPos + 4] += iExpenses;
+		m_aiLedgerEntries[iPos + 5] += iIncome;
+		m_aiLedgerEntries[iPos + 6] += iExpenses;
+	}
+}
+
+// a save of an older version with fewer kinds: the rows get the new kinds (zeros) at their end
+void CvPlayer::convertLedgerKinds()
+{
+	if (m_iLedgerKinds <= 0 || m_iLedgerKinds >= WTP_LEDGER_NUM)
+	{
+		m_iLedgerKinds = WTP_LEDGER_NUM;
+		return;
+	}
+	const int iOld = 2 * m_iLedgerKinds;
+	const int iNew = 2 * WTP_LEDGER_NUM;
+	m_aiLedgerTotals.resize(iNew, 0);
+	std::vector<int> aiTurns;
+	for (int iRow = 0; iRow + iOld <= (int)m_aiLedgerTurns.size(); iRow += iOld)
+	{
+		for (int i = 0; i < iNew; ++i)
+		{
+			aiTurns.push_back((i < iOld) ? m_aiLedgerTurns[iRow + i] : 0);
+		}
+	}
+	m_aiLedgerTurns = aiTurns;
+	m_iLedgerKinds = WTP_LEDGER_NUM;
+}
+
+std::wstring CvPlayer::getLedgerText() const
+{
+	CvWString szText;
+	if (m_iLedgerStart < 0)
+	{
+		return std::wstring();
+	}
+	szText += CvWString::format(L"S\t%d\n", m_iLedgerStart);
+	for (int iKind = 0; iKind < WTP_LEDGER_NUM && 2 * iKind + 1 < (int)m_aiLedgerTotals.size(); ++iKind)
+	{
+		if (m_aiLedgerTotals[2 * iKind] != 0 || m_aiLedgerTotals[2 * iKind + 1] != 0)
+		{
+			szText += CvWString::format(L"K\t%d\t%d\t%d\n", iKind, m_aiLedgerTotals[2 * iKind], m_aiLedgerTotals[2 * iKind + 1]);
+		}
+	}
+	return std::wstring(szText.GetCString());
+}
+
+std::wstring CvPlayer::getLedgerTurnText(int iCity) const
+{
+	CvWString szText;
+	const int iRow = 2 * WTP_LEDGER_NUM;
+	const int iRows = (int)m_aiLedgerTurns.size() / iRow;
+	if (iRows <= 0 || m_iLedgerTurnLast < 0)
+	{
+		return std::wstring();
+	}
+	const std::vector<int>* paiCity = NULL;
+	if (iCity >= 0)
+	{
+		std::map<int, std::vector<int> >::const_iterator it = m_mapLedgerCityTurns.find(iCity);
+		if (it == m_mapLedgerCityTurns.end())
+		{
+			return std::wstring();
+		}
+		paiCity = &it->second;
+	}
+	for (int iIndex = 0; iIndex < iRows; ++iIndex)
+	{
+		szText += CvWString::format(L"%d", m_iLedgerTurnLast - iRows + 1 + iIndex);
+		if (paiCity != NULL)
+		{
+			// (the rows of the colony end with the same turn as the rows of the player)
+			const int iPos = (int)paiCity->size() - 2 * (iRows - iIndex);
+			szText += CvWString::format(L"\t%d\t%d", (iPos >= 0) ? (*paiCity)[iPos] : 0, (iPos >= 0) ? (*paiCity)[iPos + 1] : 0);
+		}
+		else
+		{
+			for (int i = 0; i < iRow; ++i)
+			{
+				szText += CvWString::format(L"\t%d", m_aiLedgerTurns[iIndex * iRow + i]);
+			}
+		}
+		szText += L"\n";
+	}
+	return std::wstring(szText.GetCString());
+}
+
+std::wstring CvPlayer::getLedgerSplitText(int iDim, int iFromTurn, int iToTurn) const
+{
+	CvWString szText;
+	for (int iPos = 0; iPos + LEDGER_ENTRY <= (int)m_aiLedgerEntries.size(); iPos += LEDGER_ENTRY)
+	{
+		if (m_aiLedgerEntries[iPos + 1] != iDim)
+		{
+			continue;
+		}
+		int iIncome = 0;
+		int iExpenses = 0;
+		if (iFromTurn < 0)
+		{
+			iIncome = m_aiLedgerEntries[iPos + 3];
+			iExpenses = m_aiLedgerEntries[iPos + 4];
+		}
+		else
+		{
+			// the blocks that start in the turns (the first block is the one in which iFromTurn lies)
+			const int iFirstStart = (iFromTurn / WTP_STATS_RECENT_BLOCK) * WTP_STATS_RECENT_BLOCK;
+			for (int iBlock = 0; iBlock < LEDGER_BLOCKS; ++iBlock)
+			{
+				const int iStart = (m_iLedgerBlock - iBlock) * WTP_STATS_RECENT_BLOCK;
+				if (iStart >= iFirstStart && iStart <= iToTurn)
+				{
+					iIncome += m_aiLedgerEntries[iPos + 5 + 2 * iBlock];
+					iExpenses += m_aiLedgerEntries[iPos + 6 + 2 * iBlock];
+				}
+			}
+		}
+		if (iIncome != 0 || iExpenses != 0)
+		{
+			szText += CvWString::format(L"%d\t%d\t%d\t%d\n", m_aiLedgerEntries[iPos], m_aiLedgerEntries[iPos + 2], iIncome, iExpenses);
+		}
+	}
+	return std::wstring(szText.GetCString());
+}
+
+void CvPlayer::rollGoldHistory()
+{
+	if (isNative() || isEurope() || !isHumanOrAutoplay())
+	{
+		return;
+	}
+	rollUpkeepHistory();
+	// the treasury of every turn (once per turn: a gap of turns that were not seen is filled with "no value")
+	const int iTurn = GC.getGameINLINE().getGameTurn();
+	if (iTurn > m_iGoldTurnLast)
+	{
+		if (m_iGoldTurnLast >= 0)
+		{
+			for (int iGap = std::min(iTurn - m_iGoldTurnLast - 1, (int)WTP_STATS_GOLD_TURNS); iGap > 0; --iGap)
+			{
+				m_aiGoldTurns.push_back(0);
+			}
+		}
+		m_aiGoldTurns.push_back(std::max(1, getGold()));
+		if ((int)m_aiGoldTurns.size() > WTP_STATS_GOLD_TURNS)
+		{
+			m_aiGoldTurns.erase(m_aiGoldTurns.begin(), m_aiGoldTurns.end() - WTP_STATS_GOLD_TURNS);
+		}
+		m_iGoldTurnLast = iTurn;
+	}
+	const int iNewBlock = iTurn / WTP_STATS_HISTORY_BLOCK;
+	if (m_iGoldHistBlock == iNewBlock)
+	{
+		return;
+	}
+	if (m_iGoldHistBlock >= 0 && m_iGoldHistBlock < iNewBlock)
+	{
+		m_aiGoldHistory.push_back(std::max(1, getGold())); // (1: a treasury of 0 or below is a value too; 0 means "no value")
+		for (int iGap = std::min(iNewBlock - m_iGoldHistBlock - 1, (int)WTP_STATS_HISTORY_BLOCKS); iGap > 0; --iGap)
+		{
+			m_aiGoldHistory.push_back(0);
+		}
+		if ((int)m_aiGoldHistory.size() > WTP_STATS_HISTORY_BLOCKS)
+		{
+			m_aiGoldHistory.erase(m_aiGoldHistory.begin(), m_aiGoldHistory.end() - WTP_STATS_HISTORY_BLOCKS);
+		}
+	}
+	m_iGoldHistBlock = iNewBlock;
+}

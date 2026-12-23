@@ -21,6 +21,7 @@
 #include "CyArgsList.h"
 #include "CvInfos.h"
 #include "CvPopupInfo.h"
+#include "CvDLLButtonPopup.h"
 #include "FProfiler.h"
 #include "CvReplayInfo.h"
 #include "CyPlot.h"
@@ -34,6 +35,15 @@
 #include "CvDLLPythonIFaceBase.h"
 
 #include "CvSavegame.h"
+
+// WTP: the resource layer (Alt+R) shows big bubbles in the city view that hide the yields of the plots. The state of the layer is
+// followed here (CvGame::doControl is the only way to toggle it), it is switched off while the city screen is up and on again when the
+// city screen closes; the Python city screen draws small bonus icons instead (CvMainInterface.wtpUpdateCityBonusIcons).
+// The state of the engine is unknown when a game starts or is loaded, so the layer is set off once then (wtpCityResourceLayerTick),
+// otherwise the first press of Alt+R only brought the followed state in line with the engine
+static bool g_bWtpResourceLayerOn = false; // the layer as the player wants it
+static bool g_bWtpResourceLayerHidden = false; // switched off in the engine only because of the city screen
+static bool g_bWtpResourceLayerSynced = false; // the layer was set off once in this game
 
 // Public Functions...
 
@@ -262,6 +272,29 @@ void doNewGameErrorTesting();
 //
 // Set initial items (units, techs, etc...)
 //
+// WTP: game options "Max. European AI players" (3 to 7; 8 is not offered: with 8 European AI players the same nation can be drawn twice,
+// each nation exists with two leaders): smallest chosen value, -1 if none is chosen
+static int wtpMaxEuropeanAIs()
+{
+	static const struct { GameOptionTypes eOption; int iMax; } aOptions[] =
+	{
+		{ GAMEOPTION_MAX_EUROPEAN_AI_3, 3 },
+		{ GAMEOPTION_MAX_EUROPEAN_AI_4, 4 },
+		{ GAMEOPTION_MAX_EUROPEAN_AI_5, 5 },
+		{ GAMEOPTION_MAX_EUROPEAN_AI_6, 6 },
+		{ GAMEOPTION_MAX_EUROPEAN_AI_7, 7 },
+	};
+	int iMax = -1;
+	for (int i = 0; i < (int)(sizeof(aOptions) / sizeof(aOptions[0])); i++)
+	{
+		if (GC.getGameINLINE().isOption(aOptions[i].eOption) && (iMax < 0 || aOptions[i].iMax < iMax))
+		{
+			iMax = aOptions[i].iMax;
+		}
+	}
+	return iMax;
+}
+
 void CvGame::setInitialItems(bool bScenario)
 {
 	PROFILE_FUNC();
@@ -278,6 +311,127 @@ void CvGame::setInitialItems(bool bScenario)
 	createChurchPlayer(); // R&R, ray, the Church - START
 
 	shuffleFatherCosts();
+
+	// WTP: game options "Max. European AI players": surplus European AI players (highest player ids first) become native players, so that
+	// the slots of the start screen that are left on "Random" do not all turn into European powers. A native civ is only chosen if it
+	// is not placed yet (and, without random settlement areas, if it fits the region of the map). If no such native civ is left (the
+	// maps with fixed natives already use all of them) the surplus European AI is removed from the game instead (no cities, no units yet).
+	// The king of such a surplus AI (its parent player: King of Sweden, Tsar of Russia ...) is removed with it, otherwise he would stay
+	// in the score list and in the diplomacy of the game without a colony. Human players are never touched.
+	{
+		const int iMaxEuropean = wtpMaxEuropeanAIs();
+		if (iMaxEuropean >= 0)
+		{
+			int iEuropean = 0;
+			for (PlayerTypes ePlayer = FIRST_PLAYER; ePlayer < NUM_PLAYER_TYPES; ++ePlayer)
+			{
+				const CvPlayer& kPlayer = CvPlayerAI::getPlayer(ePlayer);
+				if (kPlayer.isAlive() && !kPlayer.isHuman() && kPlayer.getCivCategoryTypes() == CIV_CATEGORY_COLONIAL)
+				{
+					iEuropean++;
+				}
+			}
+			int iConverted = 0;
+			int iRemoved = 0;
+			int iKingsRemoved = 0;
+			for (int iPlayer = (int)NUM_PLAYER_TYPES - 1; iPlayer >= (int)FIRST_PLAYER && iEuropean > iMaxEuropean; --iPlayer)
+			{
+				const PlayerTypes ePlayer = (PlayerTypes)iPlayer;
+				CvPlayer& kPlayer = CvPlayerAI::getPlayer(ePlayer);
+				if (!kPlayer.isAlive() || kPlayer.isHuman() || kPlayer.getCivCategoryTypes() != CIV_CATEGORY_COLONIAL)
+				{
+					continue;
+				}
+				const PlayerTypes eKing = kPlayer.getParent(); // (read before the player is changed: init() below resets the parent)
+				bool bDone = false;
+				for (CivilizationTypes eCiv = FIRST_CIVILIZATION; eCiv < NUM_CIVILIZATION_TYPES && !bDone; ++eCiv)
+				{
+					CvCivilizationInfo& kCiv = GC.getCivilizationInfo(eCiv);
+					if (kCiv.getCivCategoryTypes() != CIV_CATEGORY_NATIVE)
+					{
+						continue;
+					}
+					if (!isOption(GAMEOPTION_RANDOM_SETTLEMENT_AREAS))
+					{
+						if ((kCiv.isNorthAmericanNative() && !isWBNorthAmericanNative())
+							|| (kCiv.isCentralAmericanNative() && !isWBCentralAmericanNative())
+							|| (kCiv.isSouthAmericanNative() && !isWBSouthAmericanNative()))
+						{
+							continue;
+						}
+					}
+					bool bPlaced = false;
+					for (PlayerTypes eOther = FIRST_PLAYER; eOther < NUM_PLAYER_TYPES; ++eOther)
+					{
+						const CvPlayer& kOther = CvPlayerAI::getPlayer(eOther);
+						if (kOther.isAlive() && kOther.isNative() && kOther.getCivilizationType() == eCiv)
+						{
+							bPlaced = true;
+							break;
+						}
+					}
+					if (bPlaced)
+					{
+						continue;
+					}
+					for (LeaderHeadTypes eLeader = FIRST_LEADER; eLeader < NUM_LEADER_TYPES; ++eLeader)
+					{
+						if (kCiv.isLeaders(eLeader))
+						{
+							GC.getInitCore().setColor(ePlayer, kCiv.getDefaultPlayerColor());
+							GC.getInitCore().setLeader(ePlayer, eLeader);
+							GC.getInitCore().setCiv(ePlayer, eCiv);
+							GC.getInitCore().setSlotStatus(ePlayer, SS_COMPUTER);
+							kPlayer.init(ePlayer);
+							bDone = true;
+							break;
+						}
+					}
+				}
+				if (bDone)
+				{
+					iEuropean--;
+					iConverted++;
+				}
+				else
+				{
+					kPlayer.setAlive(false); // no message (kill() would announce the destruction of the civ)
+					iEuropean--;
+					iRemoved++;
+				}
+				// the king of the surplus AI goes too (no colony of his is left); only if no other living player has him as parent
+				if (eKing != NO_PLAYER && eKing != ePlayer)
+				{
+					CvPlayer& kKing = CvPlayerAI::getPlayer(eKing);
+					if (kKing.isAlive() && kKing.is(CIV_CATEGORY_KING))
+					{
+						bool bOtherChild = false;
+						for (PlayerTypes eChild = FIRST_PLAYER; eChild < NUM_PLAYER_TYPES; ++eChild)
+						{
+							const CvPlayer& kChild = CvPlayerAI::getPlayer(eChild);
+							if (eChild != ePlayer && kChild.isAlive() && kChild.getParent() == eKing)
+							{
+								bOtherChild = true;
+								break;
+							}
+						}
+						if (!bOtherChild)
+						{
+							kKing.setAlive(false); // no message
+							iKingsRemoved++;
+						}
+					}
+				}
+			}
+			// log: what the option did (same file as the settlement brake)
+			FILE* f = fopen((std::string(gDLL->getModName()) + "WTP_AiBrake.txt").c_str(), "a");
+			if (f != NULL)
+			{
+				fprintf(f, "max European AIs=%d | European AIs left=%d | converted to natives=%d | removed=%d | kings removed=%d\n", iMaxEuropean, iEuropean, iConverted, iRemoved, iKingsRemoved);
+				fclose(f);
+			}
+		}
+	}
 
 	// R&R, ray, Correct Geographical Placement of Natives - START
 	if (!GC.getGameINLINE().isOption(GAMEOPTION_RANDOM_SETTLEMENT_AREAS))
@@ -443,6 +597,9 @@ void CvGame::regenerateMap()
 	GC.getMap().calculateCanalAndChokePoints();
 	// Super Forts end
 
+	// Build deep canal water area bridge graph
+	GC.getMap().rebuildWaterAreaBridges();
+
 	initScoreCalculation();
 	setFinalInitialized(true);
 
@@ -491,6 +648,8 @@ void CvGame::uninit()
 // Initializes data members that are serialized.
 void CvGame::reset(HandicapTypes eHandicap, bool bConstructorCall)
 {
+	g_bWtpResourceLayerSynced = false; // WTP: a new or loaded game, the resource layer is set off again (see the top of the file)
+	WtpTiming::newGame(); // WTP: the caches of the AI and of the logs that live longer than one call start new (see WtpTiming::gameNumber)
 #ifndef CHECK_GLOBAL_CONSTANTS
 	GAME_IS_STARTING_UP = true;
 #endif
@@ -1242,18 +1401,91 @@ int CvGame::getTeamClosenessScore(int** aaiDistances, int* aiStartingLocs)
 // The EXE mouseEvent enum has no middle button, so Python never sees wheel-click.
 // Bit 0 of GetAsyncKeyState is set if the button went down since the last poll,
 // so a short click is not missed when update() skips frames.
+// WTP: the time of the last wheel click (CyGame.takeMiddleClick: the nested tooltips jump to a waypoint with it)
+static volatile DWORD s_dwMiddleClickTick = 0;
+
+// WTP: ONE thread reads the wheel button (every 2 ms: a click is shorter than a slow frame of the game, and the polls in the frames lost it, two
+// readers counted one click twice); the game (city screen) and Python (takeMiddleClick) only ask what the thread found
+static volatile LONG s_iMiddleClicks = 0;
+// where the cursor was at the click (in the game window): Python is not asked in every frame, a click can wait for it
+static volatile LONG s_iMiddleX = -1;
+static volatile LONG s_iMiddleY = -1;
+
+static DWORD WINAPI middleButtonThread(LPVOID)
+{
+	bool bWasDown = false;
+	for (;;)
+	{
+		Sleep(2);
+		const SHORT iState = GetAsyncKeyState(VK_MBUTTON);
+		const bool bDown = (iState < 0);
+		// (bit 0: the button went down since the last call, a click between two looks is not lost)
+		if ((bDown && !bWasDown) || (!bDown && (iState & 1) != 0))
+		{
+			// (only a click while the game window is active)
+			HWND hWnd = GetForegroundWindow();
+			DWORD iProcess = 0;
+			if (hWnd != NULL && GetWindowThreadProcessId(hWnd, &iProcess) != 0 && iProcess == GetCurrentProcessId())
+			{
+				POINT pt;
+				if (GetCursorPos(&pt) && ScreenToClient(hWnd, &pt))
+				{
+					s_iMiddleX = pt.x;
+					s_iMiddleY = pt.y;
+				}
+				s_dwMiddleClickTick = GetTickCount() | 1;
+				InterlockedIncrement(&s_iMiddleClicks);
+			}
+		}
+		bWasDown = bDown;
+	}
+	return 0;
+}
+
+static void startMiddleButtonThread()
+{
+	static bool bThreadStarted = false;
+	if (!bThreadStarted)
+	{
+		bThreadStarted = true;
+		HANDLE hThread = CreateThread(NULL, 0, middleButtonThread, NULL, 0, NULL);
+		if (hThread != NULL)
+		{
+			CloseHandle(hThread);
+		}
+	}
+}
+
+bool CvGame::takeMiddleClick()
+{
+	startMiddleButtonThread();
+	const DWORD dwTick = s_dwMiddleClickTick;
+	s_dwMiddleClickTick = 0;
+	// (a click that nobody took does not count later; Python is asked only when the interface is redrawn, that can be seconds after a click when
+	// the mouse stands still: Python compares the place of the click with the place of the cursor)
+	return dwTick != 0 && GetTickCount() - dwTick < 10000;
+}
+
+int CvGame::getMiddleClickX() const
+{
+	return (int)s_iMiddleX;
+}
+
+int CvGame::getMiddleClickY() const
+{
+	return (int)s_iMiddleY;
+}
+
 void CvGame::doCloseCityScreenOnMiddleMouse()
 {
-	static bool bWasDown = false;
-	const SHORT iState = GetAsyncKeyState(VK_MBUTTON);
-	const bool bDown = (iState < 0);
-	const bool bPressedSincePoll = (iState & 1) != 0;
-	const bool bClicked = bPressedSincePoll || (bDown && !bWasDown);
-	bWasDown = bDown;
-	if (!bClicked)
+	startMiddleButtonThread();
+	static LONG iSeen = 0;
+	const LONG iClicks = s_iMiddleClicks;
+	if (iClicks == iSeen)
 	{
 		return;
 	}
+	iSeen = iClicks;
 	if (gDLL->isDiplomacy() || gDLL->getInterfaceIFace()->isPopupUp())
 	{
 		return;
@@ -1265,13 +1497,239 @@ void CvGame::doCloseCityScreenOnMiddleMouse()
 	gDLL->getInterfaceIFace()->clearSelectedCities();
 }
 
+// WTP: heartbeat and stage markers for the watch thread (diagnosis of a stuck turn change): CvGame::update sets the heartbeat every frame; updateMoves
+// writes which player and which part it is in. If the game loop does not come back to CvGame::update, the thread reports the last stage.
+static volatile DWORD g_dwWtpHeartbeat = 0;
+static volatile int g_iWtpMovesPlayer = -1;
+static volatile int g_iWtpMovesPhase = 0; // 0 none, 1 AI_unitUpdate, 2 autoMission, 3 end of the player
+
+// WTP: emergency exit: a separate thread (it does not depend on the game window or on the game loop) watches the keys Ctrl + Alt + Shift + F4.
+// It also reports (WTP_Hang.txt) when the game loop has not returned to CvGame::update for 20 seconds: every 10 seconds, with the last stage of updateMoves.
+// Held for 2 seconds it ends the game process at once (for a stuck turn change where Alt+F4 and the task manager do not help).
+// It touches no game data. The hold time is a protection against pressing it by chance.
+static DWORD WINAPI wtpEmergencyExitThread(LPVOID)
+{
+	int iHeld = 0;
+	DWORD dwLastReport = 0;
+	int iReports = 0;
+	for (;;)
+	{
+		Sleep(200);
+		const DWORD dwBeat = g_dwWtpHeartbeat;
+		const DWORD dwNow = GetTickCount();
+		if (dwBeat != 0 && dwNow - dwBeat > 20000)
+		{
+			if (iReports < 40 && dwNow - dwLastReport >= 10000)
+			{
+				dwLastReport = dwNow;
+				iReports++;
+				FILE* fr = fopen((std::string(gDLL->getModName()) + "WTP_Hang.txt").c_str(), "a");
+				if (fr != NULL)
+				{
+					fprintf(fr, "game loop stuck: CvGame::update not reached for %d s | last stage of updateMoves: player %d, part %d (1 AI_unitUpdate, 2 autoMission, 3 done)\n",
+						(int)((dwNow - dwBeat) / 1000), g_iWtpMovesPlayer, g_iWtpMovesPhase);
+					fclose(fr);
+				}
+			}
+		}
+		else
+		{
+			iReports = 0;
+		}
+		if ((GetAsyncKeyState(VK_CONTROL) & 0x8000) && (GetAsyncKeyState(VK_MENU) & 0x8000) && (GetAsyncKeyState(VK_SHIFT) & 0x8000) && (GetAsyncKeyState(VK_F4) & 0x8000))
+		{
+			iHeld++;
+			if (iHeld >= 10)
+			{
+				FILE* f = fopen((std::string(gDLL->getModName()) + "WTP_Hang.txt").c_str(), "a");
+				if (f != NULL)
+				{
+					fputs("emergency exit (Ctrl+Alt+Shift+F4 held for 2 seconds): the game process is ended\n", f);
+					fclose(f);
+				}
+				TerminateProcess(GetCurrentProcess(), 1);
+			}
+		}
+		else
+		{
+			iHeld = 0;
+		}
+	}
+	return 0;
+}
+
+// WTP: hang watch (diagnosis): when the active player's turn is not active (or the end of the turn is requested) for more than 20 seconds (turn change or waiting for the next turn),
+// every 10 seconds (at most 40 lines per wait) a line goes to WTP_Hang.txt: the game turn, whether a diplomacy screen or a popup is up, and for each player
+// whose turn is still active: autoMoves, busy / ready units and the groups that are busy (unit, place, activity, length of the mission queue).
+// With this the wait of a stuck turn change can be traced to a player and a unit.
+static void wtpHangWatch()
+{
+	g_dwWtpHeartbeat = GetTickCount();
+	static bool s_bExitThreadStarted = false;
+	if (!s_bExitThreadStarted)
+	{
+		s_bExitThreadStarted = true;
+		HANDLE hThread = CreateThread(NULL, 0, wtpEmergencyExitThread, NULL, 0, NULL);
+		if (hThread != NULL)
+		{
+			CloseHandle(hThread);
+		}
+	}
+	static DWORD s_dwSince = 0;
+	static DWORD s_dwLast = 0;
+	static int s_iLines = 0;
+	if (gDLL->GetWorldBuilderMode())
+	{
+		return;
+	}
+	const PlayerTypes eActive = GC.getGameINLINE().getActivePlayer();
+	if (eActive == NO_PLAYER)
+	{
+		return;
+	}
+	if (GET_PLAYER(eActive).isTurnActive() && !GET_PLAYER(eActive).isEndTurn())
+	{
+		s_dwSince = 0;
+		s_iLines = 0;
+		return;
+	}
+	const DWORD dwNow = GetTickCount();
+	if (s_dwSince == 0)
+	{
+		s_dwSince = dwNow;
+		s_dwLast = dwNow;
+		return;
+	}
+	if (dwNow - s_dwSince < 20000 || dwNow - s_dwLast < 10000 || s_iLines >= 40)
+	{
+		return;
+	}
+	s_dwLast = dwNow;
+	s_iLines++;
+	FILE* f = fopen((std::string(gDLL->getModName()) + "WTP_Hang.txt").c_str(), "a");
+	if (f == NULL)
+	{
+		return;
+	}
+	fprintf(f, "turn %d | waiting %d s | diplomacy %d | popup up %d | game state %d\n", GC.getGameINLINE().getGameTurn(), (int)((dwNow - s_dwSince) / 1000),
+		gDLL->isDiplomacy() ? 1 : 0, gDLL->getInterfaceIFace()->isPopupUp() ? 1 : 0, (int)GC.getGameINLINE().getGameState());
+	for (int iP = 0; iP < MAX_PLAYERS; iP++)
+	{
+		CvPlayer& kPlayer = GET_PLAYER((PlayerTypes)iP);
+		if (!kPlayer.isAlive() || !kPlayer.isTurnActive())
+		{
+			continue;
+		}
+		fprintf(f, "  player %d (civ %d) | human %d | autoMoves %d | busy unit %d | ready unit %d\n", iP, (int)kPlayer.getCivilizationType(),
+			kPlayer.isHuman() ? 1 : 0, kPlayer.isAutoMoves() ? 1 : 0, kPlayer.hasBusyUnit() ? 1 : 0, kPlayer.hasReadyUnit(true) ? 1 : 0);
+		int iLoop;
+		int iShown = 0;
+		for (CvSelectionGroup* pGroup = kPlayer.firstSelectionGroup(&iLoop); pGroup != NULL && iShown < 10; pGroup = kPlayer.nextSelectionGroup(&iLoop))
+		{
+			if (!pGroup->isBusy())
+			{
+				continue;
+			}
+			iShown++;
+			const CvUnit* pUnit = pGroup->getHeadUnit();
+			fprintf(f, "    busy group | unit id %d type %d | plot %d,%d | activity %d | missions %d\n", pUnit != NULL ? pUnit->getID() : -1,
+				pUnit != NULL ? (int)pUnit->getUnitType() : -1, pGroup->getX(), pGroup->getY(), (int)pGroup->getActivityType(), pGroup->getLengthMissionQueue());
+		}
+	}
+	fclose(f);
+}
+
+
+static void wtpCityResourceLayerTick()
+{
+	if (!g_bWtpResourceLayerSynced)
+	{
+		g_bWtpResourceLayerSynced = true;
+		g_bWtpResourceLayerOn = false;
+		g_bWtpResourceLayerHidden = false;
+		gDLL->getEngineIFace()->setResourceLayer(false);
+	}
+
+	const bool bCityScreen = gDLL->getInterfaceIFace()->isCityScreenUp();
+	if (bCityScreen && g_bWtpResourceLayerOn && !g_bWtpResourceLayerHidden)
+	{
+		gDLL->getEngineIFace()->setResourceLayer(false);
+		g_bWtpResourceLayerHidden = true;
+	}
+	else if (!bCityScreen && g_bWtpResourceLayerHidden)
+	{
+		g_bWtpResourceLayerHidden = false;
+		if (g_bWtpResourceLayerOn)
+		{
+			gDLL->getEngineIFace()->setResourceLayer(true);
+		}
+	}
+}
+
+// WTP: the AI autoplay of the human player is interrupted by holding the Escape key (the game window must be active): the autoplay then ends with the turn that
+// runs (the player gets his civilization back at its end, like when the number of turns has run out). The key must be seen down at two looks that are at least
+// WTP_AUTOPLAY_ESC_MS apart (a turn of the AI can take longer than that between two frames, so no thread is needed).
+#define WTP_AUTOPLAY_ESC_MS 700
+static void wtpAutoplayEscapeTick()
+{
+	static DWORD s_dwEscSince = 0;
+	if (GC.getGameINLINE().getAIAutoPlay() <= 1)
+	{
+		// (no autoplay, or it ends with this turn anyway: ready for the next one)
+		s_dwEscSince = 0;
+		return;
+	}
+	bool bHeld = false;
+	if ((GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0)
+	{
+		HWND hWnd = GetForegroundWindow();
+		DWORD iProcess = 0;
+		bHeld = (hWnd != NULL && GetWindowThreadProcessId(hWnd, &iProcess) != 0 && iProcess == GetCurrentProcessId());
+	}
+	if (!bHeld)
+	{
+		s_dwEscSince = 0;
+		return;
+	}
+	const DWORD dwNow = GetTickCount() | 1;
+	if (s_dwEscSince == 0)
+	{
+		s_dwEscSince = dwNow;
+		return;
+	}
+	if (dwNow - s_dwEscSince >= WTP_AUTOPLAY_ESC_MS)
+	{
+		s_dwEscSince = 0;
+		GC.getGameINLINE().setAIAutoPlay(1);
+		const CvWString szBuffer = gDLL->getText("TXT_KEY_WTP_AUTOPLAY_INTERRUPTED");
+		gDLL->UI().addPlayerMessage(GC.getGameINLINE().getActivePlayer(), true, GC.getEVENT_MESSAGE_TIME(), szBuffer, Coordinates::invalidCoord(), "AS2D_POSITIVE_DINK", MESSAGE_TYPE_MAJOR_EVENT, NULL, COLOR_RED);
+	}
+}
+
 void CvGame::update()
 {
 	MOD_PROFILE("CvGame::update");
+	// WTP: crash log test (once per start of the game: only looks for the file CrashLogTest.txt)
+	static bool s_bCrashLogTested = false;
+	if (!s_bCrashLogTested)
+	{
+		s_bCrashLogTested = true;
+		wtpCrashLogSelfTest();
+	}
+	wtpCityResourceLayerTick(); // WTP: no big resource bubbles in the city view
+	wtpPopupCenterTick(); // WTP: option: popups in the middle of the screen
+	wtpDiplomacyMinimapTick(); // WTP: the nearest settlement blinks on the minimap (diplomacy option "where is their nearest settlement?")
 	doCloseCityScreenOnMiddleMouse();
+	wtpHangWatch(); // WTP: emergency exit and watch of a stuck turn change (WTP_Hang.txt)
+	wtpAutoplayEscapeTick(); // WTP: holding Escape interrupts the AI autoplay
 
 	if (!gDLL->GetWorldBuilderMode() || isInAdvancedStart())
 	{
+		// OOS: the shared pathfinder keeps its last search tree between calls. Screen code runs
+		// between game updates on one machine only, so start every update with an empty tree.
+		// Then no search result can depend on anything that happened outside synced game code.
+		CvSelectionGroup::path_finder.Reset();
+
 		sendPlayerOptions();
 
 		// sample generic event
@@ -1645,12 +2103,13 @@ void CvGame::updateColoredPlots()
 
 					if (pCity != NULL)
 					{
-						if (pHeadSelectedUnit->AI_bestCityBuild(pCity, &pBestPlot))
+						// bAsync: screen code, must not touch the shared pathfinder (OOS)
+						if (pHeadSelectedUnit->AI_bestCityBuild(pCity, &pBestPlot, NULL, NULL, NULL, true))
 						{
 							FAssert(pBestPlot != NULL);
 							gDLL->getEngineIFace()->addColoredPlot(pBestPlot->getX_INLINE(), pBestPlot->getY_INLINE(), GC.getColorInfo(COLOR_HIGHLIGHT_TEXT).getColor(), PLOT_STYLE_CIRCLE, PLOT_LANDSCAPE_LAYER_RECOMMENDED_PLOTS);
 
-							if (pHeadSelectedUnit->AI_bestCityBuild(pCity, &pNextBestPlot, NULL, pBestPlot))
+							if (pHeadSelectedUnit->AI_bestCityBuild(pCity, &pNextBestPlot, NULL, pBestPlot, NULL, true))
 							{
 								FAssert(pNextBestPlot != NULL);
 								gDLL->getEngineIFace()->addColoredPlot(pNextBestPlot->getX_INLINE(), pNextBestPlot->getY_INLINE(), GC.getColorInfo(COLOR_HIGHLIGHT_TEXT).getColor(), PLOT_STYLE_CIRCLE, PLOT_LANDSCAPE_LAYER_RECOMMENDED_PLOTS);
@@ -1716,10 +2175,57 @@ void CvGame::updateCitySight(bool bIncrement)
 }
 
 
+// WTP: the transport that was automated by the player while it was selected (unit id, turn): the selection stays on it until the
+// player selects another unit (the game would go on to the next unit that is ready to move as the automated group is not)
+static int g_iKeepSelectedUnit = -1;
+static int g_iKeepSelectedTurn = -1;
+
+void CvGame::keepSelectedAutomated(int iUnitId)
+{
+	g_iKeepSelectedUnit = iUnitId;
+	g_iKeepSelectedTurn = getGameTurn();
+}
+
+// WTP: a choice of production of the active player is still waiting in his popup queue (the production choice window comes at the start of
+// the turn, one colony after the other): until it is shown no jump to the next unit, the camera has to stay with the colony (the window itself
+// keeps the map click mode while it is open or more colonies wait, see CvMainInterface.update). The questions of the waypoints that use the same
+// popup type (WTP_*_WAYPOINT_POPUP) do not count.
+bool wtpProductionChoicePending(int iPlayer)
+{
+	const PlayerTypes ePlayer = (PlayerTypes)iPlayer;
+	if (ePlayer == NO_PLAYER)
+	{
+		return false;
+	}
+	const CvPopupQueue& kPopups = GET_PLAYER(ePlayer).getPopups();
+	for (CvPopupQueue::const_iterator it = kPopups.begin(); it != kPopups.end(); ++it)
+	{
+		const CvPopupInfo* pInfo = *it;
+		if (pInfo != NULL && pInfo->getButtonPopupType() == BUTTONPOPUP_CHOOSEPRODUCTION
+			&& pInfo->getData2() != WTP_NATIVE_WAYPOINT_POPUP && pInfo->getData2() != WTP_UNIT_WAYPOINT_POPUP)
+		{
+			return true;
+		}
+	}
+	// (the game moves the popups of the player into its own queue before it shows them; what lies there cannot be read, so any popup
+	// still waiting there counts: a production choice may be among them)
+	if (ePlayer == GC.getGameINLINE().getActivePlayer() && gDLL->getInterfaceIFace()->isPopupQueued())
+	{
+		return true;
+	}
+	return false;
+}
+
 void CvGame::updateSelectionList()
 {
 	// WTP: no unit is selected while a map mode of the interface takes the clicks (a right click would move it)
 	if (isMapClickMode())
+	{
+		return;
+	}
+
+	// WTP: no unit is selected while a production choice is still waiting to be shown (start of the turn)
+	if (wtpProductionChoicePending(getActivePlayer()))
 	{
 		return;
 	}
@@ -1730,6 +2236,13 @@ void CvGame::updateSelectionList()
 	}
 
 	CvUnit* pHeadSelectedUnit = gDLL->getInterfaceIFace()->getHeadSelectedUnit();
+
+	if (pHeadSelectedUnit != NULL && pHeadSelectedUnit->getID() == g_iKeepSelectedUnit && g_iKeepSelectedTurn == getGameTurn()
+		&& pHeadSelectedUnit->getOwnerINLINE() == getActivePlayer() && pHeadSelectedUnit->getGroup()->isAutomated()
+		&& pHeadSelectedUnit->getGroup()->canAllMove()) // (once it has used its moves, the game goes on to the next unit)
+	{
+		return;
+	}
 
 	if ((pHeadSelectedUnit == NULL) || !(pHeadSelectedUnit->getGroup()->readyToSelect(true)))
 	{
@@ -1773,6 +2286,16 @@ void CvGame::updateTestEndTurn()
 		{
 			if (!(GET_PLAYER(getActivePlayer()).hasBusyUnit()) && !(GET_PLAYER(getActivePlayer()).hasReadyUnit(bAny)))
 			{
+				// WTP: students whose specialty is to be chosen at the end of the turn: the popups open now, the turn does not end yet
+				if (WtpDeferredEducation::relaunch())
+				{
+					return;
+				}
+				// WTP: the cities whose project is finished next turn with missing materials: the panel to buy them
+				if (WtpBuyMaterialsPanel::relaunch())
+				{
+					return;
+				}
 				if (!(gDLL->getInterfaceIFace()->isForcePopup()))
 				{
 					gDLL->getInterfaceIFace()->setForcePopup(true);
@@ -2713,6 +3236,11 @@ void CvGame::setupActionCache()
 
 void CvGame::handleAction(int iAction)
 {
+	handleActionEx(iAction, false);
+}
+
+void CvGame::handleActionEx(int iAction, bool bClicked)
+{
 	CxDesyncMonitor StartMonitoring;
 
 	CvUnit* pHeadSelectedUnit;
@@ -2722,6 +3250,31 @@ void CvGame::handleAction(int iAction)
 
 	bAlt = gDLL->altKey();
 	bShift = gDLL->shiftKey();
+
+	// WTP: Shift + click on the button of the full automation or of the trade routes (HUD): the automation is not set, the Large Logistics Manager opens instead on the details
+	// of the selected transport (marked, in its group, see CvTransportRoutesOverview.focusTransport); the Python function gets the head unit of the group in data1 and 1 in data2
+	// (also the buttons of the native trade and supply, patrol, treasure, treasure ship, travel and the job automation: the group "other automations" of the dropdown lists the units without transport)
+	AutomateTypes eShiftAutomate = (AutomateTypes)GC.getActionInfo(iAction).getAutomateType();
+	const bool bShiftGoToButton = (GC.getActionInfo(iAction).getCommandType() == COMMAND_GOTO_MENU); // (the GoTo button of the HUD: the units on their way)
+	if (bClicked && bShift && (eShiftAutomate != NO_AUTOMATE || bShiftGoToButton)
+		&& (bShiftGoToButton || eShiftAutomate == AUTOMATE_TRANSPORT_FULL || eShiftAutomate == AUTOMATE_TRANSPORT_ROUTES || eShiftAutomate == AUTOMATE_NATIVE_TRADE || eShiftAutomate == AUTOMATE_NATIVE_SUPPLY
+			|| eShiftAutomate == AUTOMATE_PATROL || eShiftAutomate == AUTOMATE_TREASURE || eShiftAutomate == AUTOMATE_TREASURE_SHIP || eShiftAutomate == AUTOMATE_TRAVEL || eShiftAutomate == AUTOMATE_ASSIGN_JOB))
+	{
+		CvUnit* pSelected = gDLL->getInterfaceIFace()->getHeadSelectedUnit();
+		if (pSelected != NULL && pSelected->getOwnerINLINE() == getActivePlayer())
+		{
+			CvUnit* pGroupHead = pSelected->getGroup()->getHeadUnit();
+			if (pGroupHead != NULL)
+			{
+				CvPopupInfo* pInfo = new CvPopupInfo(BUTTONPOPUP_PYTHON_SCREEN);
+				pInfo->setText(L"showTransportRoutesOverview");
+				pInfo->setData1(pGroupHead->getID());
+				pInfo->setData2(1);
+				gDLL->getInterfaceIFace()->addPopup(pInfo, getActivePlayer(), true);
+				return;
+			}
+		}
+	}
 
 	if (!(gDLL->getInterfaceIFace()->canHandleAction(iAction)))
 	{
@@ -2779,8 +3332,16 @@ void CvGame::handleAction(int iAction)
 		}
 		else if (GC.getActionInfo(iAction).getCommandType() == COMMAND_LOAD_CARGO)
 		{
-			CvPopupInfo* pInfo = new CvPopupInfo(BUTTONPOPUP_LOAD_CARGO);
-			gDLL->getInterfaceIFace()->addPopup(pInfo);
+			if (bShift && bClicked)
+			{
+				// WTP: Shift + click on the button: all free cargo slots are filled at once, the most valuable good first (iData1 = 1, see CvUnit::doCommand)
+				selectionListGameNetMessage(GAMEMESSAGE_DO_COMMAND, COMMAND_LOAD_CARGO, 1, -1, 0, bAlt);
+			}
+			else
+			{
+				CvPopupInfo* pInfo = new CvPopupInfo(BUTTONPOPUP_LOAD_CARGO);
+				gDLL->getInterfaceIFace()->addPopup(pInfo);
+			}
 			bSkip = true;
 		}
 
@@ -2795,7 +3356,14 @@ void CvGame::handleAction(int iAction)
 			}
 			else
 			{
-				selectionListGameNetMessage(GAMEMESSAGE_DO_COMMAND, GC.getActionInfo(iAction).getCommandType(), GC.getActionInfo(iAction).getCommandData(), -1, 0, bAlt);
+				int iCommandData = GC.getActionInfo(iAction).getCommandData();
+				// WTP: unload all with Shift + click on the button or with Ctrl + Shift + U (the second hotkey of the command): all transports on
+				// the plot of the selected one are unloaded (iData1 = 1), Shift + U unloads the selected transport only as before
+				if (GC.getActionInfo(iAction).getCommandType() == COMMAND_UNLOAD_ALL && bShift && (bClicked || gDLL->ctrlKey()))
+				{
+					iCommandData = 1;
+				}
+				selectionListGameNetMessage(GAMEMESSAGE_DO_COMMAND, GC.getActionInfo(iAction).getCommandType(), iCommandData, -1, 0, bAlt);
 			}
 		}
 	}
@@ -3161,7 +3729,13 @@ void CvGame::doControl(ControlTypes eControl)
 		break;
 
 	case CONTROL_RESOURCE_ALL:
-		gDLL->getEngineIFace()->toggleResourceLayer();
+		// WTP: the state of the resource layer (Alt+R) is only known here; the bubbles are too big in the city view, so the layer is
+		// switched off while the city screen is up (wtpCityResourceLayerTick) and the Python city screen draws small icons instead
+		g_bWtpResourceLayerOn = !g_bWtpResourceLayerOn;
+		if (!g_bWtpResourceLayerHidden)
+		{
+			gDLL->getEngineIFace()->setResourceLayer(g_bWtpResourceLayerOn); // set, not toggled: the followed state decides
+		}
 		break;
 
 	case CONTROL_UNIT_ICONS:
@@ -4681,6 +5255,10 @@ void CvGame::setFinalInitialized(bool bNewValue)
 
 		if (isFinalInitialized())
 		{
+			// The shared pathfinder is static and survives loading a game in the same session.
+			// Start every game with an empty search tree on all machines.
+			CvSelectionGroup::path_finder.Reset();
+
 			for (iI = 0; iI < MAX_TEAMS; iI++)
 			{
 				if (GET_TEAM((TeamTypes)iI).isAlive())
@@ -4691,6 +5269,9 @@ void CvGame::setFinalInitialized(bool bNewValue)
 			/// PlotGroup - start - Nightinggale
 			postLoadGameFixes();
 			/// PlotGroup - end - Nightinggale
+
+			// Rebuild deep canal water area bridges after load
+			GC.getMap().rebuildWaterAreaBridges();
 		}
 	}
 }
@@ -5485,8 +6066,232 @@ void CvGame::addShipName(const CvWString& szName)
 
 // Protected Functions...
 
+// WTP: the balance log (WTP_Balance.txt in the mod folder, setting BalanceLog = every N turns, 0 = off): for the economy balance of the game. Every N turns one line per colony
+// (kind C) and one per player (kind P, the sums of its colonies and the gold, units and tax rate; also the AI players, not natives and kings), tab separated so that Excel opens
+// it. "run" tells the games in the file apart (a new number when a new game starts or an earlier turn is loaded). The production columns are per turn: food is the surplus
+// (made minus consumed), hammers, bells, crosses, culture and education what the colony makes, happiness / law / health the figures that the colony counts with (the whole against
+// the negative part: unhappiness, crime, health cost, see CvCity::getGrowthYieldFigures), goods made the amount of all goods (cargo yields that are no food, bells, crosses,
+// hammers, culture, education, health, law or happiness) that it makes per turn, goods stock the amount in its warehouse
+static bool wtpBalanceIsGood(YieldTypes eYield)
+{
+	if (!GC.getYieldInfo(eYield).isCargo())
+	{
+		return false;
+	}
+	return eYield != YIELD_FOOD && eYield != YIELD_BELLS && eYield != YIELD_CROSSES && eYield != YIELD_HAMMERS && eYield != YIELD_CULTURE && eYield != YIELD_EDUCATION
+		&& eYield != YIELD_HEALTH && eYield != YIELD_LAW && eYield != YIELD_HAPPINESS;
+}
+
+static void wtpBalanceLog(int iGameTurn)
+{
+	const int iInterval = WtpTiming::data().iBalanceLog;
+	if (iInterval <= 0 || (iGameTurn % iInterval) != 0)
+	{
+		return;
+	}
+	static int s_iRun = 0;
+	static int s_iLastTurn = -1;
+	if (s_iRun == 0 || iGameTurn <= s_iLastTurn)
+	{
+		s_iRun = (int)time(NULL);
+	}
+	s_iLastTurn = iGameTurn;
+	const std::string szFile = std::string(gDLL->getModName()) + "WTP_Balance.txt";
+	bool bNew = true;
+	FILE* f = fopen(szFile.c_str(), "r");
+	if (f != NULL)
+	{
+		bNew = false;
+		fclose(f);
+	}
+	f = fopen(szFile.c_str(), "a");
+	if (f == NULL)
+	{
+		return;
+	}
+	if (bNew)
+	{
+		fprintf(f, "run\tturn\tkind\tplayer\ttype\tlevel\tciv\tcity\tcitizens\ton_plots\tin_buildings\twithout_work\tfood_surplus\thammers\tbells\tcrosses\tculture\teducation\thappiness\tunhappiness\tlaw\tcrime\thealth\thealth_cost\tgoods_made\tgoods_stock\tgold\tunits\tcities\ttax_rate\n");
+	}
+	const int NUM_VALUES = 18;
+	for (int iPlayer = 0; iPlayer < MAX_PLAYERS; ++iPlayer)
+	{
+		const CvPlayer& kPlayer = GET_PLAYER((PlayerTypes)iPlayer);
+		if (!kPlayer.isAlive() || kPlayer.isNative() || kPlayer.isEurope() || kPlayer.getNumCities() <= 0)
+		{
+			continue;
+		}
+		const char cType = kPlayer.isHuman() ? 'H' : (kPlayer.isHumanOrAutoplay() ? 'U' : 'A');
+		const char* szLevel = ((int)kPlayer.getHandicapType() >= 0) ? GC.getHandicapInfo(kPlayer.getHandicapType()).getType() : "-";
+		const char* szCiv = (kPlayer.getCivilizationType() != NO_CIVILIZATION) ? GC.getCivilizationInfo(kPlayer.getCivilizationType()).getType() : "-";
+		std::vector<std::vector<int> > aaiCities;
+		std::vector<const CvCity*> apCities;
+		std::vector<int> aiSum(NUM_VALUES, 0);
+		int iLoop;
+		for (CvCity* pCity = kPlayer.firstCity(&iLoop); pCity != NULL; pCity = kPlayer.nextCity(&iLoop))
+		{
+			std::vector<int> aiValues(NUM_VALUES, 0);
+			for (int i = 0; i < pCity->getPopulation(); ++i)
+			{
+				const CvUnit* pUnit = pCity->getPopulationUnitByIndex(i);
+				if (pUnit == NULL)
+				{
+					continue;
+				}
+				++aiValues[0];
+				const ProfessionTypes eProfession = pUnit->getProfession();
+				if (eProfession == NO_PROFESSION || !GC.getProfessionInfo(eProfession).isCitizen())
+				{
+					++aiValues[3];
+				}
+				else if (GC.getProfessionInfo(eProfession).isWorkPlot())
+				{
+					++aiValues[1];
+				}
+				else
+				{
+					++aiValues[2];
+				}
+			}
+			std::vector<int> aiActual;
+			pCity->getGrowthActualYields(aiActual);
+			for (YieldTypes eYield = FIRST_YIELD; eYield < NUM_YIELD_TYPES; ++eYield)
+			{
+				int iProduced = 0;
+				int iConsumed = 0;
+				pCity->getGrowthYieldFigures(eYield, iProduced, iConsumed, &aiActual);
+				if (eYield == YIELD_FOOD)
+				{
+					aiValues[4] = iProduced - iConsumed;
+				}
+				else if (eYield == YIELD_HAMMERS)
+				{
+					aiValues[5] = iProduced;
+				}
+				else if (eYield == YIELD_BELLS)
+				{
+					aiValues[6] = iProduced;
+				}
+				else if (eYield == YIELD_CROSSES)
+				{
+					aiValues[7] = iProduced;
+				}
+				else if (eYield == YIELD_CULTURE)
+				{
+					aiValues[8] = iProduced;
+				}
+				else if (eYield == YIELD_EDUCATION)
+				{
+					aiValues[9] = iProduced;
+				}
+				else if (eYield == YIELD_HAPPINESS)
+				{
+					aiValues[10] = iProduced;
+					aiValues[11] = iConsumed;
+				}
+				else if (eYield == YIELD_LAW)
+				{
+					aiValues[12] = iProduced;
+					aiValues[13] = iConsumed;
+				}
+				else if (eYield == YIELD_HEALTH)
+				{
+					aiValues[14] = iProduced;
+					aiValues[15] = iConsumed;
+				}
+				else if (wtpBalanceIsGood(eYield))
+				{
+					aiValues[16] += iProduced;
+					aiValues[17] += pCity->getYieldStored(eYield);
+				}
+			}
+			for (int i = 0; i < NUM_VALUES; ++i)
+			{
+				aiSum[i] += aiValues[i];
+			}
+			aaiCities.push_back(aiValues);
+			apCities.push_back(pCity);
+		}
+		// (the line of the player first: the sums of its colonies, then the colonies)
+		fprintf(f, "%d\t%d\tP\t%d\t%c\t%s\t%s\t-", s_iRun, iGameTurn, iPlayer, cType, szLevel, szCiv);
+		for (int i = 0; i < NUM_VALUES; ++i)
+		{
+			fprintf(f, "\t%d", aiSum[i]);
+		}
+		fprintf(f, "\t%d\t%d\t%d\t%d\n", kPlayer.getGold(), kPlayer.getNumUnits(), kPlayer.getNumCities(), kPlayer.getTaxRate());
+		for (size_t iCity = 0; iCity < apCities.size(); ++iCity)
+		{
+			fprintf(f, "%d\t%d\tC\t%d\t%c\t%s\t%s\t%S", s_iRun, iGameTurn, iPlayer, cType, szLevel, szCiv, apCities[iCity]->getName().GetCString());
+			for (int i = 0; i < NUM_VALUES; ++i)
+			{
+				fprintf(f, "\t%d", aaiCities[iCity][i]);
+			}
+			fprintf(f, "\t\t\t\t\n");
+		}
+	}
+	fclose(f);
+}
+
 void CvGame::doTurn()
 {
+	// WTP: a network game uses the built-in values of the settings that change the course of the game (see WtpTiming::forceNetworkDefaults)
+	WtpTiming::setNetworkGame(isNetworkMultiPlayer());
+	// WTP: the data of the timing report (map, players: type, civilization, cities, units)
+	WtpTiming::noteMap(GC.getMap().getGridWidthINLINE(), GC.getMap().getGridHeightINLINE());
+	WtpTiming::noteGame(
+		((int)getGameSpeedType() >= 0) ? GC.getGameSpeedInfo(getGameSpeedType()).getType() : "",
+		((int)getHandicapType() >= 0) ? GC.getHandicapInfo(getHandicapType()).getType() : "",
+		((int)GC.getMap().getWorldSize() >= 0) ? GC.getWorldInfo(GC.getMap().getWorldSize()).getType() : "",
+		((int)GC.getMap().getClimate() >= 0) ? GC.getClimateInfo(GC.getMap().getClimate()).getType() : "",
+		((int)GC.getMap().getSeaLevel() >= 0) ? GC.getSeaLevelInfo(GC.getMap().getSeaLevel()).getType() : "",
+		isGameMultiPlayer());
+	for (int iWtpPlayer = 0; iWtpPlayer < MAX_PLAYERS; ++iWtpPlayer)
+	{
+		const CvPlayer& kWtpPlayer = GET_PLAYER((PlayerTypes)iWtpPlayer);
+		if (kWtpPlayer.isAlive())
+		{
+			const char cWtpType = kWtpPlayer.isHuman() ? 'H' : (kWtpPlayer.isNative() ? 'N' : (kWtpPlayer.isEurope() ? 'K' : 'A'));
+			const char* szWtpCiv = (kWtpPlayer.getCivilizationType() != NO_CIVILIZATION) ? GC.getCivilizationInfo(kWtpPlayer.getCivilizationType()).getType() : "";
+			WtpTiming::notePlayer(iWtpPlayer, cWtpType, kWtpPlayer.getNumCities(), kWtpPlayer.getNumUnits(), szWtpCiv);
+#ifdef WTP_TIMING
+			// the units by unit AI type for the table "units by AI type" (not for natives: 1,000 and more units, only the totals are of interest there)
+			if (cWtpType != 'N')
+			{
+				int iWtpLoop;
+				CvPlayer& kWtpUnitPlayer = GET_PLAYER((PlayerTypes)iWtpPlayer);
+				for (CvUnit* pWtpUnit = kWtpUnitPlayer.firstUnit(&iWtpLoop); pWtpUnit != NULL; pWtpUnit = kWtpUnitPlayer.nextUnit(&iWtpLoop))
+				{
+					WtpTiming::noteUnitAI(iWtpPlayer, (int)pWtpUnit->AI_getUnitAIType());
+				}
+			}
+#endif
+		}
+	}
+	{
+		// WTP: the data of the DLL for the memory line of the timing report (all players, also dead ones: their lists stay)
+		int iWtpMessages = 0;
+		int iWtpMessagesNotHuman = 0;
+		int iWtpEvents = 0;
+		int iWtpLandCostKB = 0;
+		for (int iWtpPlayer = 0; iWtpPlayer < MAX_PLAYERS; ++iWtpPlayer)
+		{
+			const CvPlayerAI& kWtpPlayer = GET_PLAYER((PlayerTypes)iWtpPlayer);
+			const int iWtpPlayerMessages = (int)kWtpPlayer.getGameMessages().size();
+			iWtpMessages += iWtpPlayerMessages;
+			if (!GC.getInitCore().getHuman((PlayerTypes)iWtpPlayer))
+			{
+				iWtpMessagesNotHuman += iWtpPlayerMessages;
+			}
+			iWtpEvents += kWtpPlayer.getNumEventsTriggered();
+			iWtpLandCostKB += kWtpPlayer.AI_wfLandCostKB();
+		}
+		WtpTiming::noteMemory(iWtpMessages, iWtpMessagesNotHuman, iWtpEvents, iWtpLandCostKB);
+	}
+	WtpTiming::flush(getGameTurn());
+	wtpBalanceLog(getGameTurn()); // WTP: the balance log (WTP_Balance.txt), every N turns
+	WtpTurnClock::finishBlock(getGameTurn()); // WTP: the time of the last turn change (interface)
+	WtpTurnClock::Scope wtpClock;
+	WtpTiming::Scope wtpTimer(WtpTiming::SLOT_GAME_DOTURN);
 	MOD_PROFILE("CvGame::doTurn");
 	PROFILE_FUNC();
 
@@ -5501,6 +6306,8 @@ void CvGame::doTurn()
 	updateScore();
 
 	doDeals();
+
+	wtpLogAiStats(); // WTP: state of all colonial players for the before / after comparison (WTP_AiStats.txt, every 10 turns)
 
 	// TAC - AI More Immigrants - koma13 - START
 	if (GC.getGameINLINE().getGameTurn() > 1)
@@ -5523,6 +6330,14 @@ void CvGame::doTurn()
 				{
 					if (!kPlayer.isHuman() && !kPlayer.isEurope() && !kPlayer.isNative())
 					{
+						// WTP: AI bonus brake (game option): each AI gets the free immigrant only with the growth percentage of its difficulty level (100 = always, as before; WtpTiming.h note 37)
+						const int iKeptPercent = kPlayer.wtpAiImmigrantPercent();
+						if (iKeptPercent < 100 && getSorenRandNum(100, "WTP AI immigrant brake") >= iKeptPercent)
+						{
+							wtpAiStatsNote(ePlayer, 2);
+							continue;
+						}
+						wtpAiStatsNote(ePlayer, 1);
 						kPlayer.doAIImmigrant(1);
 					}
 				}
@@ -6061,6 +6876,8 @@ void CvGame::updateWar()
 
 void CvGame::updateMoves()
 {
+	WtpTurnClock::Scope wtpClock;
+	WtpTiming::Scope wtpTimer(WtpTiming::SLOT_GAME_UPDATEMOVES);
 	MOD_PROFILE("CvGame::updateMoves");
 
 	CvSelectionGroup* pLoopSelectionGroup;
@@ -6086,8 +6903,10 @@ void CvGame::updateMoves()
 		{
 			if (player.isTurnActive())
 			{
+				g_iWtpMovesPlayer = aiShuffle[iI];
 				if (!player.isAutoMoves())
 				{
+					g_iWtpMovesPhase = 1;
 					player.AI_unitUpdate();
 
 					if (!player.isHuman())
@@ -6101,6 +6920,7 @@ void CvGame::updateMoves()
 
 				if (player.isAutoMoves())
 				{
+					g_iWtpMovesPhase = 2;
 					for(pLoopSelectionGroup = player.firstSelectionGroup(&iLoop); pLoopSelectionGroup; pLoopSelectionGroup = player.nextSelectionGroup(&iLoop))
 					{
 						pLoopSelectionGroup->autoMission();
@@ -6111,6 +6931,7 @@ void CvGame::updateMoves()
 						player.setAutoMoves(false);
 					}
 				}
+				g_iWtpMovesPhase = 3;
 			}
 		}
 	}
@@ -6813,8 +7634,8 @@ int CvGame::calculateSyncChecksum(CvString* pLogString) const
 		iValue += getNumCities();
 		iValue += getNumDeals();
 
-		iValue += GC.getMapINLINE().getOwnedPlots();
-		iValue += GC.getMapINLINE().getNumAreas();
+		iValue += GC.getMap().getOwnedPlots();
+		iValue += GC.getMap().getNumAreas();
 		*/
 
 		*pLogString += CvString::format("Map seed = %d\n", getMapRand().getSeed());
@@ -7068,6 +7889,8 @@ uint CvGame::getNumReplayMessages() const
 
 void CvGame::read(FDataStreamBase* pStream)
 {
+	WtpTiming::noteSaveLoaded(); // WTP: timing log: a savegame is loaded, the next report starts new
+	WtpTurnClock::reset(); // WTP: interface: the turn time collected so far is incomplete
 	CvSavegameReaderBase readerbase(pStream);
 	CvSavegameReader reader(readerbase);
 
@@ -7487,7 +8310,9 @@ void CvGame::setFatherTeam(AssertCallerData assertData, FatherTypes eFather, Tea
 							szBuffer = gDLL->getText("TXT_KEY_FATHER_JOINED_UNKNOWN", GC.getFatherInfo(eFather).getTextKeyWide());
 						}
 
+						WtpHudMessages::setPriority(true); // WTP: founding father messages are shown at the top of the message panel
 						gDLL->UI().addPlayerMessage(((PlayerTypes)iI), false, GC.getEVENT_MESSAGE_TIME(), szBuffer, "AS2D_GLOBECIRCUMNAVIGATED", MESSAGE_TYPE_MAJOR_EVENT, NULL, COLOR_HIGHLIGHT_TEXT);
+						WtpHudMessages::setPriority(false);
 					}
 				}
 				szBuffer = gDLL->getText("TXT_KEY_FATHER_JOINED_TEAM", GC.getFatherInfo(eFather).getTextKeyWide(), GET_TEAM(getFatherTeam(eFather)).getName().GetCString());
@@ -7617,6 +8442,13 @@ void CvGame::changeYieldBoughtTotal(TradeLocationTypes eLocation, PlayerTypes eM
 			CvPlayer* pColonyPlayer = kEuropePlayer.getColonyPlayer();
 			FAssert(pColonyPlayer != NULL);
 
+			// WTP: a European player that is alive but has no colony (can happen in a hotseat game whose players were changed at the start)
+			// is skipped, the pointer is not set for it (it crashed here at the turn change of the king: isAlive on NULL)
+			if (pColonyPlayer == NULL)
+			{
+				continue;
+			}
+
 			if (pColonyPlayer->isAlive())
 			{
 				iMercantilePercent *= 100 + pColonyPlayer->getMercantileFactor();
@@ -7689,7 +8521,7 @@ void CvGame::updateOceanDistances()
 	}
 
 	//DannyDaemonic fix
-	//OutputDebugStr(CvString::format("[CvGame::updateOceanDistances] Plots: %i, Visits: %i\n", GC.getMapINLINE().numPlotsINLINE(), iVisits).GetCString());
+	//OutputDebugStr(CvString::format("[CvGame::updateOceanDistances] Plots: %i, Visits: %i\n", GC.getMap().numPlotsINLINE(), iVisits).GetCString());
 	OutputDebugString(CvString::format("[CvGame::updateOceanDistances] Plots: %i, Visits: %i\n", GC.getMap().numPlotsINLINE(), iVisits).GetCString());
 	//end
 }

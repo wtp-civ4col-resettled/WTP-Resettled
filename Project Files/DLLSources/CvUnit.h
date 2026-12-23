@@ -161,6 +161,8 @@ public:
 	//void loadYield(YieldTypes eYield, bool bTrade);
 	//void loadYieldAmount(YieldTypes eYield, int iAmount, bool bTrade);
 	int loadYield(YieldTypes eYield, bool bTrade);
+	void loadAllYieldsByValue(); // WTP: Shift + click on the button Load goods
+	bool canReachHarbour(int iHarbour) const; // WTP: 0 Europe, 1 Africa, 2 Port Royal: can this unit sell there at all (ship type, trade rights), regardless of its moves
 	int loadYieldAmount(YieldTypes eYield, int iAmount, bool bTrade);
 	//R&R mod, vetiarvind, max yield import limit - end
 	int getMaxLoadYieldAmount(YieldTypes eYield) const;
@@ -180,6 +182,7 @@ public:
 	void unloadStoredAmountIntoCity(int iAmount);
 	bool canUnloadAll() const;
 	void unloadAll();
+	void unloadAllTransportsOnPlot(); // WTP: unload all of all own transports of the same domain on the plot (Shift + click on Unload all, Ctrl + Shift + U)
 
 	bool canLearn(bool bIgnoreTradeBan = false) const;
 	void learn();
@@ -432,7 +435,9 @@ public:
 	bool canCargoAllMove() const;
 	bool canCargoEnterArea(PlayerTypes ePlayer, const CvArea* pArea, bool bIgnoreRightOfPassage) const;
 	int getUnitAICargo(UnitAITypes eUnitAI) const;
-	bool canAssignTradeRoute(int iRouteId, bool bReusePath = false) const;
+	// WTP: pSharedPf: a path finder (with its settings made for this unit) that several calls for the same unit share, so that the map is explored once for all
+	// routes and not once per route (see CvPlayer::getViableTradeRoutesForUnit); without it the call makes its own
+	bool canAssignTradeRoute(int iRouteId, bool bReusePath = false, KmodPathFinder* pSharedPf = NULL) const;
 
 	DllExport int getID() const;
 	int getIndex() const;
@@ -511,6 +516,116 @@ public:
 	void setLevel(int iNewValue);
 	void changeLevel(int iChange);
 	int getCargo() const;
+
+	// WTP: statistics of a transport of a human player (shown in the tooltip, line "Statistics")
+	enum TransportStats
+	{
+		TS_TURNS, // turns in service (loaded or automated)
+		TS_SLOT_SUM, // slots used, summed over the turns
+		TS_CAPACITY_SUM, // cargo space, summed over the turns
+		TS_EMPTY, // turns without cargo
+		TS_FULL, // turns with all slots used
+		TS_HALF_OR_LESS, // turns with at most half of the slots used (empty runs included)
+		TS_VALUE_SUM, // value of the goods on board (Europe), summed over the turns
+		TS_DELIVERED_SLOTS, // slots unloaded in hundredths (noteTransportUnload: amount against the capacity of a slot; noteTransportUnloadPassenger: 100 per unit), summed
+		TS_DELIVERED_VALUE, // value of the goods unloaded: the gold received when sold (Europe, Africa, Port Royal), the gold or the difference to the goods received (at the price of Europe) in a deal, else what Europe would pay (a colony), summed
+		TS_IDLE, // turns at the same place as at the last turn change
+		TS_PREV_SLOTS, // (no longer used: kept so that saved statistics keep their places)
+		TS_PREV_VALUE,
+		TS_LAST_X,
+		TS_LAST_Y,
+		TS_AMOUNT_SUM, // units of goods on board, summed over the turns
+		TS_TAX_SUM, // gold lost to taxes and fees in sales in Europe, Africa and Port Royal (price before the cut minus gold received), summed
+		TS_REV_EUROPE, // gold received for goods sold in Europe
+		TS_REV_AFRICA, // ... in Africa
+		TS_REV_ROYAL, // ... in Port Royal
+		TS_REV_DEAL, // value of goods given in deals (gold received or the difference of a swap)
+		TS_REV_COLONY, // value (price of Europe) of goods unloaded in colonies
+		TS_COST_SUM, // gold paid for goods that were loaded onto the ship (bought in Europe, Africa, Port Royal or in a deal), summed; the balance is the delivered value minus this
+		// the trips (a round trip from the place where the ship was loaded back to that place, see updateTransportTrip)
+		TS_TRIP_TURN,
+		TS_TRIP_PLACE,
+		TS_TRIP_LEFT,
+		TS_TRIP_SNAP_VALUE,
+		TS_TRIP_SNAP_COST,
+		TS_TRIP_SNAP_SLOTS,
+		TS_TRIPS,
+		TS_LAST_BAL,
+		TS_LAST_TURNS,
+		TS_LAST_COST,
+		TS_LAST_PLACE,
+		TS_BEST_BAL,
+		TS_BEST_TURNS,
+		TS_BEST_PLACE,
+		TS_WORST_BAL,
+		TS_WORST_TURNS,
+		TS_WORST_PLACE,
+		// the danger: turns in service with an enemy of its domain near (that can attack it next turn), automation stopped because of an enemy, attacked by an enemy
+		TS_DANGER_TURNS,
+		TS_DANGER_STOPS,
+		TS_ATTACKED,
+		NUM_TRANSPORT_STATS
+	};
+	// WTP: the statistics of a transport per good (m_aiTsYield, NUM_TSY numbers per yield): sold in Europe, Africa or Port Royal (amount, gold received, taxes and fees),
+	// bought there (amount, gold paid), unloaded in a colony (amount, value at the price of Europe), given in a deal (amount; the gold of a deal is not known per good)
+	enum TransportYieldStats
+	{
+		TSY_SOLD_AMOUNT,
+		TSY_SOLD_GOLD,
+		TSY_SOLD_TAX,
+		TSY_BOUGHT_AMOUNT,
+		TSY_BOUGHT_GOLD,
+		TSY_COLONY_AMOUNT,
+		TSY_COLONY_VALUE,
+		TSY_DEAL_AMOUNT,
+		NUM_TSY
+	};
+	// the places of the statistics (m_aiTsPlaces, TSP_SIZE numbers per place: the place as in the log, then the numbers): unloaded there (amount, value: sold, deal or
+	// colony), turns standing still there
+	enum { TSP_PLACE, TSP_AMOUNT, TSP_VALUE, TSP_IDLE, TSP_SIZE, TSP_MAX_PLACES = 64 };
+	// the goods per place (m_aiTsGoodPlaces, TSGP_SIZE numbers per entry): the good, the place as in TSP_PLACE, what of that good was unloaded there (amount, value as in
+	// TSP_VALUE). A place that gets a good for the first time when TSGP_MAX_ENTRIES entries exist is summed up as place 0 ("other places") for that good
+	enum { TSGP_YIELD, TSGP_PLACE, TSGP_AMOUNT, TSGP_VALUE, TSGP_SIZE, TSGP_MAX_ENTRIES = 256 };
+	// the history of a transport (m_aiTsHistory, TSH_SIZE numbers per block of WTP_STATS_HISTORY_BLOCK turns): earnings (gold received in sales and deals minus gold paid
+	// for goods), slots unloaded (hundredths), value unloaded in colonies, turns in service
+	enum { TSH_EARNINGS, TSH_SLOTS, TSH_COLONY, TSH_TURNS, TSH_SIZE };
+	// a second history (own vectors, so that older savegames keep theirs) for the tiles of the statistics window in the last turns: slots used and cargo space (summed over
+	// the turns), turns without cargo, turns standing still, goods delivered (amount sold, unloaded in colonies and given in deals)
+	enum { TSX_SLOTS, TSX_CAPACITY, TSX_EMPTY, TSX_IDLE, TSX_AMOUNT, TSX_SIZE };
+	enum { TS_LOG_ENTRIES = 15, TS_LOG_PAIRS = 8, TS_LOG_PAIR_SIZE = 7, TS_LOG_RECORD = 4 + TS_LOG_PAIR_SIZE * TS_LOG_PAIRS, TS_LOG_UNLOADED = -2 };
+	void noteTransportLoad(YieldTypes eYield, int iAmount);
+	void updateTransportTrip(bool bLoading); // starts, ends and records the round trips of the ship (a load, doTransportStats)
+	void noteTransportPurchase(int iGold, YieldTypes eYield = NO_YIELD, int iAmount = 0); // gold paid for goods loaded onto this ship (CvPlayer::buyYieldUnit with the good, CvDeal::addTrades without)
+	void noteTransportDangerStop(); // the automation stopped because of an enemy (CvUnitAI::AI_breakAutomation)
+	void noteTransportAttacked(); // an enemy attacks this transport (setCombatUnit)
+	void noteTransportLost(); // this transport is killed or captured by an enemy (kill): noted at the owner (CvPlayer::noteTransportLost)
+	int getTransportStatRecent(int iStat) const; // the counter in the last turns (wtpStatsRecentStartTurn); the stats that are no sums: as getTransportStat
+	static bool isTransportStatSum(int iStat);
+	int getTransportYieldTurnsRecent(YieldTypes eYield) const;
+	int getTransportYieldStat(YieldTypes eYield, int iTsy, bool bRecent) const;
+	const std::vector<int>& getTransportPlaces() const { return m_aiTsPlaces; }
+	int getTransportPlaceRecent(int iIndex, int iValue) const; // a number of the place at iIndex (TSP_...) in the last turns
+	const std::vector<int>& getTransportGoodPlaces() const { return m_aiTsGoodPlaces; }
+	int getTransportGoodPlaceRecent(int iIndex, int iValue) const; // a number of the entry at iIndex (TSGP_...) in the last turns
+	enum { TG_SOLD_GOLD, TG_BOUGHT_GOLD, TG_COLONY_VALUE, TG_SIZE };
+	const std::vector<int>& getTransportGoodIds() const { return m_aiTgIds; }
+	const std::vector<int>& getTransportGoodRows() const { return m_aiTgRows; }
+	int getTransportGoodLastTurn() const { return m_iTgLastTurn; }
+	void recordTransportGoodHistory();
+	const std::vector<int>& getTransportHistory() const { return m_aiTsHistory; }
+	int getTransportHistoryBlock() const { return m_iTsHistBlock; } // the block that runs now (the history ends with the one before)
+	int getTransportHistoryCurrent(int iValue) const; // the block that runs now, so far
+	const std::vector<int>& getTransportExtraHistory() const { return m_aiTsxHistory; }
+	int getTransportExtraHistoryBlock() const { return m_iTsxHistBlock; }
+	int getTransportExtraHistoryCurrent(int iValue) const;
+	void noteTransportUnloadPassenger(); // a unit left the ship: a whole slot unloaded
+	void noteTransportDeliveredValue(int iGold); // gold received for goods of this ship in a deal with a native or another player (CvDeal::addTrades)
+	void noteTransportUnload(YieldTypes eYield, int iAmount, int iSoldFor = -1, int iRevenueStat = -1, int iGross = 0); // iSoldFor: the gold received if the good was sold in Europe, else -1 (value = what Europe would pay)
+	void addTransportUnloaded(YieldTypes eYield, int iAmount, int iLoadTurn, int iLoadPlace, int iPlace);
+	void doTransportStats();
+	const std::vector<int>& getTransportLog() const { return m_aiTransportLog; }
+	int getTransportStat(int iStat) const;
+	int getTransportYieldTurns(YieldTypes eYield) const;
 	void changeCargo(int iChange);
 
 	CvPlot* getAttackPlot() const;
@@ -524,6 +639,13 @@ public:
 	void setCombatDamage(int iNewValue);
 
 	int getFortifyTurns() const;
+	// WTP (user 2026-12-21): the turns in a row that a land unit stands on the plot of an own city without working in it (the garrison; counted in doTurn,
+	// 0 elsewhere); after GARRISON_TEACH_TURNS the city counts the unit's type as taught (CvCity::doSpecialists) as if it had worked there
+	static const int GARRISON_TEACH_TURNS = 20;
+	int getGarrisonTurns() const { return m_iGarrisonTurns; }
+	// a profession that a school can teach at all (as the teacher list of the city offers them: a teach level and a teacher weight); not the free colonist, the
+	// indentured servant, the converted native, the mestizo and so on
+	bool isGarrisonTeachable() const; // (in CvUnit.cpp: CvUnitInfo is not complete in this header)
 	void setFortifyTurns(int iNewValue);
 	void changeFortifyTurns(int iChange);
 	int getBlitzCount() const;
@@ -627,6 +749,7 @@ public:
 	bool canLeaveCity() const;
 	bool setProfession(ProfessionTypes eProfession, bool bForce = false, bool bRemoveYieldsFromCity = true);
 	bool canHaveProfession(ProfessionTypes eProfession, bool bBumpOther,  const CvPlot* pPlot = NULL, bool bForceCheck = false) const;
+	bool getProfessionMissing(ProfessionTypes eProfession, CvWString& szMissing) const; // WTP: what is missing for a profession (only the requirements that can be fulfilled)
 	void processProfession(ProfessionTypes eProfession, int iChange, bool bUpdateCity, bool bRemoveYieldsFromCity = true);
 	void processProfessionStats(ProfessionTypes eProfession, int iChange);
 private:
@@ -811,6 +934,12 @@ public:
 	bool isColonistLocked() const;
 	void setColonistLocked(bool bNewValue);
 
+	// expert queue - start
+	// Sends a freshly trained expert to the colony it was queued for: travel automation of "Transport to City", the regular go-to order as
+	// fallback. Nothing is stored: on arrival (or if the order breaks) the player decides what the unit does.
+	void startExpertQueueTrip(CvCity& kSchool, CvCity* pTarget, ProfessionTypes eProfession);
+	// expert queue - end
+
 	// < JAnimals Mod Start >
 	bool isBarbarian() const;
 	void setBarbarian(bool bNewValue);
@@ -852,7 +981,7 @@ public:
 	virtual int AI_groupFirstVal() = 0;
 	virtual int AI_groupSecondVal() = 0;
 	virtual int AI_attackOdds(const CvPlot* pPlot, bool bPotentialEnemy) const = 0;
-	virtual bool AI_bestCityBuild(CvCity* pCity, CvPlot** ppBestPlot = NULL, BuildTypes* peBestBuild = NULL, CvPlot* pIgnorePlot = NULL, CvUnit* pUnit = NULL) = 0;
+	virtual bool AI_bestCityBuild(CvCity* pCity, CvPlot** ppBestPlot = NULL, BuildTypes* peBestBuild = NULL, CvPlot* pIgnorePlot = NULL, CvUnit* pUnit = NULL, bool bAsync = false) = 0;
 	virtual bool AI_isCityAIType() const = 0;
 	virtual UnitAITypes AI_getUnitAIType() const = 0;
 	virtual void AI_setUnitAIType(UnitAITypes eNewValue) = 0;
@@ -1047,6 +1176,49 @@ protected:
 	bool m_bAllowDirectPath;
 
 	int m_iPowderUsed; // WTP: black powder the artillery has fired, in hundredths
+
+	// WTP: statistics of the transports of a human player (see doTransportStats), sampled at every turn change
+	int m_aiTransportStat[NUM_TRANSPORT_STATS];
+	EnumMap<YieldTypes, int> m_em_iTransportYieldTurns; // slots of the goods on board, summed over the turns
+	// the goods on board by load: 4 numbers each (yield, amount, turn of the loading, place of the loading; packed place, see doTransportStats), the oldest first. A good that is
+	// loaded in the same place in the same turn is one entry; unloaded goods leave the oldest entry of their yield first (noteTransportUnload)
+	std::vector<int> m_aiTransportBatches;
+	// the last turns in service, TS_LOG_RECORD numbers each: turn (the turn after the one that the line describes: the record is written at the turn change), place (x + 2 | (y + 2) << 12; off the map: 1 | travel state << 12), number of goods, then per
+	// good (TS_LOG_PAIR_SIZE numbers): yield, amount, turn of the loading, place of the loading, place of the destination (0: none), distance to it (-1: unknown), turns it still takes at that time (-1: unknown)
+	// A good that was unloaded in that turn (first in the record, before the goods on board) has the same numbers, but: place of the destination = place of the unloading,
+	// distance = TS_LOG_UNLOADED (marks the pair), turns = -1
+	std::vector<int> m_aiTransportLog;
+	// the goods unloaded since the last turn change (not saved: a save game within a turn loses them), 5 numbers each: yield, amount, turn of the loading, place of the loading, place of the unloading
+	std::vector<int> m_aiTransportUnloaded;
+	// WTP: the statistics per good and per place, the snapshots for the last turns and the history (see TransportYieldStats, TSP_..., TSH_...)
+	std::vector<int> m_aiTsYield; // NUM_TSY numbers per yield (empty until a good is noted)
+	std::vector<int> m_aiTsPlaces;
+	std::vector<int> m_aiTsSnapCur; // the counters at the start of the current and of the previous block (getTransportFlatStats)
+	std::vector<int> m_aiTsSnapPrev;
+	std::vector<int> m_aiTsPlacesSnapCur;
+	std::vector<int> m_aiTsPlacesSnapPrev;
+	std::vector<int> m_aiTsGoodPlaces; // the goods per place (TSGP_...), the snapshots for the last turns like the ones of the places
+	std::vector<int> m_aiTsGoodPlacesSnapCur;
+	std::vector<int> m_aiTsGoodPlacesSnapPrev;
+	int m_iGarrisonTurns; // see getGarrisonTurns
+	int m_iTsRecentBlock;
+	std::vector<int> m_aiTsHistBase;
+	std::vector<int> m_aiTsHistory;
+	int m_iTsHistBlock;
+	std::vector<int> m_aiTsxHistBase;
+	std::vector<int> m_aiTsxHistory;
+	int m_iTsxHistBlock;
+	std::vector<int> m_aiTgIds; // the history per good and turn (TG_...; wtpGrowthRecord): gold received in sales, gold paid, value unloaded in colonies
+	std::vector<int> m_aiTgRows;
+	int m_iTgLastTurn;
+	std::vector<int> m_aiTgBase; // the counters at the last record (TG_SIZE * NUM_YIELD_TYPES)
+	void getTransportFlatStats(std::vector<int>& aiFlat) const; // stats, yield turns, yield stats, with the 3 sizes first
+	void getTransportHistoryNow(std::vector<int>& aiNow) const;
+	void getTransportExtraHistoryNow(std::vector<int>& aiNow) const;
+	void addTransportPlace(int iPlace, int iAmount, int iValue, int iIdle);
+	void addTransportGoodPlace(YieldTypes eYield, int iPlace, int iAmount, int iValue);
+	void addTransportYieldStat(YieldTypes eYield, int iTsy, int iChange);
+	void rollTransportStats(); // the snapshots and the history at the turn change (doTransportStats)
 
 	UnitTravelStates m_eUnitTravelState;
 

@@ -10,6 +10,7 @@
 #include "CvDLLPythonIFaceBase.h"
 #include "CvGlobals.h"
 #include "DesyncMonitor.h"
+#include "CvDLLButtonPopup.h"
 
 CvCity* CyCity::pointer(AssertCallerData data)
 {
@@ -235,6 +236,11 @@ int CyCity::getProductionNeeded(int /*YieldTypes*/ eYield)
 	return m_pCity ? m_pCity->getProductionNeeded((YieldTypes) eYield) : -1;
 }
 
+int CyCity::getBuildingYieldProductionNeeded(int /*BuildingTypes*/ eBuilding, int /*YieldTypes*/ eYield)
+{
+	return m_pCity ? m_pCity->getYieldProductionNeeded((BuildingTypes) eBuilding, (YieldTypes) eYield) : -1;
+}
+
 int CyCity::getProductionTurnsLeft()
 {
 	return m_pCity ? m_pCity->getProductionTurnsLeft() : -1;
@@ -248,6 +254,65 @@ int CyCity::getUnitProductionTurnsLeft(int /*UnitTypes*/ iUnit, int iNum)
 int CyCity::getBuildingProductionTurnsLeft(int /*BuildingTypes*/ iBuilding, int iNum)
 {
 	return m_pCity ? m_pCity->getProductionTurnsLeft((BuildingTypes) iBuilding, iNum) : -1;
+}
+
+// WTP: the window of the production choice (CvProductionChooserScreen.py): the same recommendations, prices and texts as the popup
+// (CvDLLButtonPopup::launchProductionPopup); read only
+int CyCity::wtpRecommendedUnit()
+{
+	return m_pCity ? (int)m_pCity->AI_bestUnit(true) : -1;
+}
+
+int CyCity::wtpRecommendedBuilding()
+{
+	return m_pCity ? (int)m_pCity->AI_bestBuilding(0, 50, true) : -1;
+}
+
+// the price to buy the goods the project lacks, -1: it cannot be bought
+int CyCity::wtpBuyMissingYieldsPrice(int /*UnitTypes*/ iUnit, int /*BuildingTypes*/ iBuilding)
+{
+	if (m_pCity == NULL)
+	{
+		return -1;
+	}
+	bool bPossible = false;
+	const int iPrice = m_pCity->getBuyMissingYieldsPrice((UnitTypes)iUnit, (BuildingTypes)iBuilding, bPossible);
+	return (bPossible && iPrice > 0) ? iPrice : -1;
+}
+
+int CyCity::wtpHurryGoldFor(int /*UnitTypes*/ iUnit, int /*BuildingTypes*/ iBuilding)
+{
+	return m_pCity ? m_pCity->wtpHurryGoldFor((UnitTypes)iUnit, (BuildingTypes)iBuilding) : -1;
+}
+
+std::wstring CyCity::wtpProductionHeaderText(int /*OrderTypes*/ iOrder, int iData, bool bFinish)
+{
+	if (m_pCity == NULL)
+	{
+		return L"";
+	}
+	CvString szArt;
+	const OrderTypes eOrder = (OrderTypes)iOrder;
+	const UnitTypes eUnit = (eOrder == ORDER_TRAIN) ? (UnitTypes)iData : NO_UNIT;
+	const BuildingTypes eBuilding = (eOrder == ORDER_CONSTRUCT) ? (BuildingTypes)iData : NO_BUILDING;
+	return CvDLLButtonPopup::getProductionHeaderText(*m_pCity, eUnit, eBuilding, bFinish, szArt).GetCString();
+}
+
+std::wstring CyCity::wtpProductionCannotBuildText()
+{
+	return m_pCity ? CvDLLButtonPopup::getProductionCannotBuildText(*m_pCity).GetCString() : L"";
+}
+
+// what the next stage of a building of the colony still lacks (CvCity::wtpLockedUpgradeText), empty: not such a stage
+std::wstring CyCity::wtpLockedUpgradeText(int /*BuildingTypes*/ iBuilding)
+{
+	return m_pCity ? m_pCity->wtpLockedUpgradeText((BuildingTypes)iBuilding).GetCString() : L"";
+}
+
+// in how many turns the store of the colony is full at its production of this turn (CvCity::wtpStorageTurnsToFull), 0: full now, -1: it does not fill up
+int CyCity::wtpStorageTurnsToFull() const
+{
+	return m_pCity ? m_pCity->wtpStorageTurnsToFull() : -1;
 }
 
 void CyCity::setProduction(int iNewValue)
@@ -673,6 +738,11 @@ void CyCity::setAllCitizensAutomated(bool bAutomated)
 		pointer(CREATE_ASSERT_DATA)->setAllCitizensAutomated(bAutomated);
 }
 
+bool CyCity::isCitizenAutomation()
+{
+	return m_pCity ? m_pCity->isCitizenAutomation() : false;
+}
+
 bool CyCity::isAutoAssignTarget()
 {
 	return m_pCity ? m_pCity->isAutoAssignTarget() : false;
@@ -886,6 +956,31 @@ boost::python::list CyCity::calculateNetYieldList() const
 	for (int i = 0; i < NUM_YIELD_TYPES; ++i)
 	{
 		result.append(aiYields[i]);
+	}
+
+	return result;
+}
+
+boost::python::list CyCity::getStorageOverflowForecast() const
+{
+	boost::python::list result;
+
+	if (m_pCity == NULL)
+	{
+		return result;
+	}
+
+	int aiLoss[NUM_YIELD_TYPES];
+	int aiGold[NUM_YIELD_TYPES];
+	m_pCity->calculateStorageOverflowForecast(aiLoss, aiGold);
+
+	for (int i = 0; i < NUM_YIELD_TYPES; ++i)
+	{
+		result.append(aiLoss[i]);
+	}
+	for (int i = 0; i < NUM_YIELD_TYPES; ++i)
+	{
+		result.append(aiGold[i]);
 	}
 
 	return result;
@@ -1275,6 +1370,33 @@ bool CyCity::canTeach(int iUnit) const
 {
 	return m_pCity ? m_pCity->canTeach(static_cast<UnitTypes>(iUnit)) : false;
 }
+
+// expert queue - start
+int CyCity::getSpecialistTuition(int iUnit) const
+{
+	return m_pCity ? m_pCity->getSpecialistTuition(static_cast<UnitTypes>(iUnit)) : -1;
+}
+
+int CyCity::getExpertQueueSkipReason(int iUnit, int iTargetCityID) const
+{
+	return m_pCity ? m_pCity->getExpertQueueSkipReason(static_cast<UnitTypes>(iUnit), iTargetCityID, NULL) : CvCity::EXPERT_QUEUE_CANNOT_TEACH;
+}
+
+int CyCity::getExpertMinTeachLevel() const
+{
+	return m_pCity ? m_pCity->getExpertMinTeachLevel() : 0;
+}
+
+int CyCity::getExpertMaxTravelTurns() const
+{
+	return m_pCity ? m_pCity->getExpertMaxTravelTurns() : -1;
+}
+
+int CyCity::getExpertTravelTurns(int iCityID) const
+{
+	return m_pCity ? m_pCity->getExpertTravelTurnsUI(iCityID) : -1;
+}
+// expert queue - end
 
 int CyCity::getTeachUnitClass()
 {
@@ -1689,6 +1811,83 @@ bool CyCity::isImportFeeder(int /*YieldTypes*/ eYield) const
 	return m_pCity ? m_pCity->getImportsMaintain((YieldTypes) eYield) : false;
 }
 
+bool CyCity::isAutoExport(int /*YieldTypes*/ eYield) const
+{
+	return m_pCity ? m_pCity->isAutoExport((YieldTypes) eYield) : false;
+}
+
+int CyCity::getImportDomains(int /*YieldTypes*/ eYield) const
+{
+	return m_pCity ? m_pCity->getImportDomains((YieldTypes) eYield) : 0;
+}
+
+int CyCity::getExportDomains(int /*YieldTypes*/ eYield) const
+{
+	return m_pCity ? m_pCity->getExportDomains((YieldTypes) eYield) : 0;
+}
+
+bool CyCity::isAutoMarketImport() const
+{
+	return m_pCity ? m_pCity->isAutoMarketImport() : false;
+}
+
+// WTP: deliveries into the full warehouse allowed (trade route preset 2, the switch of the import/export window)
+bool CyCity::isStorageOverfillOk() const
+{
+	return m_pCity ? m_pCity->isStorageOverfillOk() : false;
+}
+
+// WTP: the percent of the price at which the warehouse overflow is sold (0: the colony has no building for it, the overflow is lost)
+int CyCity::getStorageLossSellPercentage() const
+{
+	return m_pCity ? m_pCity->getStorageLossSellPercentage() : 0;
+}
+
+// the domestic market asks for the good (the goods of the preset 'market automatic', see CvCity::updateAutoMarketImport)
+bool CyCity::isMarketDemandYield(int /*YieldTypes*/ eYield) const
+{
+	if (m_pCity == NULL)
+	{
+		return false;
+	}
+	YieldCargoArray<int> aiDemand;
+	m_pCity->getYieldDemands(aiDemand);
+	const InfoArray<YieldTypes>& kYieldArray = GC.getDomesticDemandYieldTypes();
+	for (int i = 0; i < kYieldArray.getLength(); ++i)
+	{
+		if (kYieldArray.get(i) == (YieldTypes) eYield)
+		{
+			return aiDemand.get((YieldTypes) eYield) > 0 && GC.getYieldInfo((YieldTypes) eYield).isCargo();
+		}
+	}
+	return false;
+}
+
+int CyCity::getMarketImportMaintain(int /*YieldTypes*/ eYield) const
+{
+	int iMaintain = 0;
+	int iLimit = 0;
+	return (m_pCity != NULL && m_pCity->getAutoMarketImportLevels((YieldTypes) eYield, iMaintain, iLimit)) ? iMaintain : -1;
+}
+
+int CyCity::getMarketImportLimit(int /*YieldTypes*/ eYield) const
+{
+	int iMaintain = 0;
+	int iLimit = 0;
+	return (m_pCity != NULL && m_pCity->getAutoMarketImportLevels((YieldTypes) eYield, iMaintain, iLimit)) ? iLimit : -1;
+}
+
+// same condition as CvDLLButtonPopup::isYieldSupportedInExportPanelForCity
+bool CyCity::isYieldInTradeRouteCondensedList(int /*YieldTypes*/ eYield) const
+{
+	if (m_pCity == NULL)
+	{
+		return false;
+	}
+	const YieldTypes e = (YieldTypes) eYield;
+	return !(m_pCity->getYieldRate(e) == 0 && !m_pCity->isImport(e) && !m_pCity->getImportsMaintain(e) && !m_pCity->isExport(e));
+}
+
 bool CyCity::isAutoImportStopped(int /*YieldTypes*/ eYield) const
 {
 	return m_pCity ? m_pCity->isAutoImportStopped((YieldTypes) eYield) : false;
@@ -1722,3 +1921,97 @@ int /*TerrainTypes*/ CyCity::getCenterPlotTerrainType() const
 }
 // WTP, ray, Center Plot specific Backgrounds - END
 
+// WTP: the statistics of the market and the custom house (window "Markets and custom houses" of the trade route manager)
+std::wstring CyCity::getMarketStatsData(int iWindowTurns) const
+{
+	CvWString szText;
+	if (m_pCity == NULL || !m_pCity->hasMarketStats())
+	{
+		return std::wstring();
+	}
+	for (YieldTypes eYield = FIRST_YIELD; eYield < NUM_YIELD_TYPES; ++eYield)
+	{
+		bool bAny = false;
+		CvWString szLine = CvWString::format(L"%d", (int)eYield);
+		for (int iMs = 0; iMs < CvCity::NUM_MS; ++iMs)
+		{
+			const int iValue = m_pCity->getMarketStat(eYield, iMs, iWindowTurns);
+			bAny = bAny || (iValue != 0);
+			szLine += CvWString::format(L"\t%d", iValue);
+		}
+		if (bAny)
+		{
+			szText += szLine + L"\n";
+		}
+	}
+	return std::wstring(szText.GetCString());
+}
+
+std::wstring CyCity::getMarketGoodHistoryData() const
+{
+	if (m_pCity == NULL)
+	{
+		return std::wstring();
+	}
+	return m_pCity->getMarketGoodHistoryText();
+}
+
+std::wstring CyCity::getChainHistoryData() const
+{
+	if (m_pCity == NULL)
+	{
+		return std::wstring();
+	}
+	return m_pCity->getChainHistoryText();
+}
+
+std::wstring CyCity::getGrowthHistoryData() const
+{
+	if (m_pCity == NULL)
+	{
+		return std::wstring();
+	}
+	return m_pCity->getGrowthHistoryText();
+}
+
+std::wstring CyCity::getMarketAmountHistoryData() const
+{
+	CvWString szText;
+	if (m_pCity == NULL || m_pCity->getMarketAmountHistoryBlock() < 0)
+	{
+		return std::wstring();
+	}
+	const std::vector<int>& aiHistory = m_pCity->getMarketAmountHistory();
+	const int iBlocks = (int)aiHistory.size() / CvCity::MSA_SIZE;
+	for (int iEntry = 0; iEntry <= iBlocks; ++iEntry)
+	{
+		szText += CvWString::format(L"%d", (m_pCity->getMarketAmountHistoryBlock() - iBlocks + iEntry) * WTP_STATS_HISTORY_BLOCK);
+		for (int iValue = 0; iValue < CvCity::MSA_SIZE; ++iValue)
+		{
+			szText += CvWString::format(L"\t%d", (iEntry < iBlocks) ? aiHistory[iEntry * CvCity::MSA_SIZE + iValue] : m_pCity->getMarketAmountHistoryCurrent(iValue));
+		}
+		szText += L"\n";
+	}
+	return std::wstring(szText.GetCString());
+}
+
+std::wstring CyCity::getMarketHistoryData() const
+{
+	CvWString szText;
+	if (m_pCity == NULL || m_pCity->getMarketHistoryBlock() < 0)
+	{
+		return std::wstring();
+	}
+	const std::vector<int>& aiHistory = m_pCity->getMarketHistory();
+	const int iBlocks = (int)aiHistory.size() / CvCity::MSH_SIZE;
+	for (int iEntry = 0; iEntry <= iBlocks; ++iEntry)
+	{
+		szText += CvWString::format(L"%d", (m_pCity->getMarketHistoryBlock() - iBlocks + iEntry) * WTP_STATS_HISTORY_BLOCK);
+		for (int iValue = 0; iValue < CvCity::MSH_SIZE; ++iValue)
+		{
+			szText += CvWString::format(L"\t%d", (iEntry < iBlocks) ? aiHistory[iEntry * CvCity::MSH_SIZE + iValue] : m_pCity->getMarketHistoryCurrent(iValue));
+		}
+		szText += L"\n";
+	}
+	return std::wstring(szText.GetCString());
+}

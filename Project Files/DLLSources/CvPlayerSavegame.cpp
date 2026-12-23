@@ -84,6 +84,16 @@ const bool defaultPbemNewTurn = false;
 const bool defaultExtendedGame = false;
 const bool defaultFoundedFirstCity = false;
 const bool defaultStrike = false;
+const bool defaultTaxMigrationDone = false;
+const int defaultExpertQueueNextID = 0;
+const bool defaultExpertAutoBuy = false;
+const int defaultExpertBuyReserve = 0;
+const int defaultExpertFetchShip = -1;
+
+// expert queue: each entry is saved as this many ints (ID, unit, city ID, profession, city plot)
+static const int EXPERT_QUEUE_SAVE_INTS = 8; // per entry: ID, unit, city, profession, city plot, rank, school city of the rank, school the entry is bound to. The data starts with EXPERT_QUEUE_SAVE_MARKER
+// (older test saves: marker -3 with 7 values per entry (no bound school), marker -2 with 6 values (no ranks) or no marker with 5 (no ranks))
+static const int EXPERT_QUEUE_SAVE_MARKER = -4;
 
 const PlayerTypes defaultID = NO_PLAYER;
 const LeaderHeadTypes defaultPersonalityType = NO_LEADER;
@@ -334,6 +344,49 @@ enum SavegameVariableTypes
 	PlayerSave_MilitaryShortTurn, // WTP
 	PlayerSave_DomesticMarketIncome, // WTP
 	PlayerSave_PioneerPlans, // WTP
+	PlayerSave_NativeWaypoints, // WTP
+
+	PlayerSave_TaxMigrationDone, // WTP: per-colony taxes (StaticShielding/Mod)
+	// expert queue - start
+	PlayerSave_ExpertQueue,
+	PlayerSave_ExpertQueueNextID,
+	// expert queue - end
+	PlayerSave_TsLoss, // WTP: lost transports (see CvPlayer::noteTransportLost)
+	PlayerSave_TsLossSnapCur,
+	PlayerSave_TsLossSnapPrev,
+	PlayerSave_TsLossRecentBlock,
+	PlayerSave_GoldHistory, // WTP: treasury at the end of the blocks (see CvPlayer::rollGoldHistory)
+	PlayerSave_GoldHistBlock,
+	PlayerSave_UpkeepNow, // WTP: military upkeep paid (see CvPlayer::noteMilitaryUpkeep)
+	PlayerSave_UpkeepBase,
+	PlayerSave_UpkeepHistory,
+	PlayerSave_UpkeepHistBlock,
+	PlayerSave_GoldTurns, // WTP: treasury turn by turn (see CvPlayer::rollGoldHistory)
+	PlayerSave_GoldTurnLast,
+	// WTP: the histories with one entry per turn (the older ones above have blocks of 5 turns: read and converted, see wtpStatsConvertOldHistory)
+	PlayerSave_GoldHistory1,
+	PlayerSave_GoldHistBlock1,
+	PlayerSave_UpkeepHistory1,
+	PlayerSave_UpkeepHistBlock1,
+	PlayerSave_GsIds, // WTP: growth and production history (see wtpGrowthRecord)
+	PlayerSave_GsRows,
+	PlayerSave_GsLastTurn,
+	PlayerSave_GcIds, // WTP: history of the production chains
+	PlayerSave_GcRows,
+	PlayerSave_GcLastTurn,
+	PlayerSave_LedgerKinds, // WTP: the ledger of the treasury (see CvPlayer::noteLedger)
+	PlayerSave_LedgerStart,
+	PlayerSave_LedgerTotals,
+	PlayerSave_LedgerTurns,
+	PlayerSave_LedgerTurnLast,
+	PlayerSave_LedgerEntries,
+	PlayerSave_LedgerBlock,
+	PlayerSave_LedgerCities,
+	// expert queue (Europe purchase), at the end so older savegames keep their values
+	PlayerSave_ExpertAutoBuy,
+	PlayerSave_ExpertBuyReserve,
+	PlayerSave_ExpertQueueUnits,
+	PlayerSave_ExpertFetchShip,
 	NUM_SAVE_ENUM_VALUES,
 };
 
@@ -536,6 +589,7 @@ const char* getSavedEnumNamePlayer(SavegameVariableTypes eType)
 	case PlayerSave_WillingToBargain_Enummap: return "PlayerSave_WillingToBargain_Enummap";
 	case PlayerSave_TimeNoTrade_Enummap: return "PlayerSave_TimeNoTrade_Enummap";
 	case PlayerSave_TimerUsedShipsAndImmigrants: return "PlayerSave_TimerUsedShipsAndImmigrants";
+	case PlayerSave_TaxMigrationDone: return "PlayerSave_TaxMigrationDone";
 	// WTP, Schmiddie, persistent quest log texts - START
 	case PlayerSave_mapQuestMessages: return "PlayerSave_mapQuestMessages";
 	// WTP, Schmiddie, persistent quest log texts - END
@@ -546,11 +600,48 @@ const char* getSavedEnumNamePlayer(SavegameVariableTypes eType)
 	case PlayerSave_MilitaryShortTurn: return "PlayerSave_MilitaryShortTurn";
 	case PlayerSave_DomesticMarketIncome: return "PlayerSave_DomesticMarketIncome";
 	case PlayerSave_PioneerPlans: return "PlayerSave_PioneerPlans";
+	case PlayerSave_NativeWaypoints: return "PlayerSave_NativeWaypoints";
 	// WTP, Schmiddie, Slave Emancipation - END
 	// WTP, Schmiddie, Trade Post Mestizo - START
 	case PlayerSave_TradePostMestizoPoints: return "PlayerSave_TradePostMestizoPoints";
 	case PlayerSave_TradePostMestizoThresholdMultiplier: return "PlayerSave_TradePostMestizoThresholdMultiplier";
 	// WTP, Schmiddie, Trade Post Mestizo - END
+	case PlayerSave_ExpertQueue: return "PlayerSave_ExpertQueue";
+	case PlayerSave_ExpertQueueNextID: return "PlayerSave_ExpertQueueNextID";
+	case PlayerSave_TsLoss: return "PlayerSave_TsLoss";
+	case PlayerSave_TsLossSnapCur: return "PlayerSave_TsLossSnapCur";
+	case PlayerSave_TsLossSnapPrev: return "PlayerSave_TsLossSnapPrev";
+	case PlayerSave_TsLossRecentBlock: return "PlayerSave_TsLossRecentBlock";
+	case PlayerSave_GoldHistory: return "PlayerSave_GoldHistory";
+	case PlayerSave_GoldHistBlock: return "PlayerSave_GoldHistBlock";
+	case PlayerSave_UpkeepNow: return "PlayerSave_UpkeepNow";
+	case PlayerSave_UpkeepBase: return "PlayerSave_UpkeepBase";
+	case PlayerSave_UpkeepHistory: return "PlayerSave_UpkeepHistory";
+	case PlayerSave_UpkeepHistBlock: return "PlayerSave_UpkeepHistBlock";
+	case PlayerSave_GoldHistory1: return "PlayerSave_GoldHistory1";
+	case PlayerSave_GoldHistBlock1: return "PlayerSave_GoldHistBlock1";
+	case PlayerSave_UpkeepHistory1: return "PlayerSave_UpkeepHistory1";
+	case PlayerSave_UpkeepHistBlock1: return "PlayerSave_UpkeepHistBlock1";
+	case PlayerSave_GsIds: return "PlayerSave_GsIds";
+	case PlayerSave_GsRows: return "PlayerSave_GsRows";
+	case PlayerSave_GsLastTurn: return "PlayerSave_GsLastTurn";
+	case PlayerSave_GcIds: return "PlayerSave_GcIds";
+	case PlayerSave_GcRows: return "PlayerSave_GcRows";
+	case PlayerSave_GcLastTurn: return "PlayerSave_GcLastTurn";
+	case PlayerSave_GoldTurns: return "PlayerSave_GoldTurns";
+	case PlayerSave_GoldTurnLast: return "PlayerSave_GoldTurnLast";
+	case PlayerSave_LedgerKinds: return "PlayerSave_LedgerKinds";
+	case PlayerSave_LedgerStart: return "PlayerSave_LedgerStart";
+	case PlayerSave_LedgerTotals: return "PlayerSave_LedgerTotals";
+	case PlayerSave_LedgerTurns: return "PlayerSave_LedgerTurns";
+	case PlayerSave_LedgerTurnLast: return "PlayerSave_LedgerTurnLast";
+	case PlayerSave_LedgerEntries: return "PlayerSave_LedgerEntries";
+	case PlayerSave_LedgerBlock: return "PlayerSave_LedgerBlock";
+	case PlayerSave_LedgerCities: return "PlayerSave_LedgerCities";
+	case PlayerSave_ExpertAutoBuy: return "PlayerSave_ExpertAutoBuy";
+	case PlayerSave_ExpertBuyReserve: return "PlayerSave_ExpertBuyReserve";
+	case PlayerSave_ExpertQueueUnits: return "PlayerSave_ExpertQueueUnits";
+	case PlayerSave_ExpertFetchShip: return "PlayerSave_ExpertFetchShip";
 	}
 	FAssertMsg(0, "Missing case");
 	return "";
@@ -640,6 +731,41 @@ void CvPlayer::resetSavedData(PlayerTypes eID, bool bConstructorCall)
 	m_bExtendedGame = defaultExtendedGame;
 	m_bFoundedFirstCity = defaultFoundedFirstCity;
 	m_bStrike = defaultStrike;
+	m_bTaxMigrationDone = defaultTaxMigrationDone;
+	m_aExpertQueue.clear();
+	m_iExpertQueueNextID = defaultExpertQueueNextID;
+	m_aiTsLoss.clear();
+	m_aiTsLossSnapCur.clear();
+	m_aiTsLossSnapPrev.clear();
+	m_iTsLossRecentBlock = -1;
+	m_aiGoldHistory.clear();
+	m_iGoldHistBlock = -1;
+	m_aiGsIds.clear();
+	m_aiGsRows.clear();
+	m_iGsLastTurn = -1;
+	m_aiGcIds.clear();
+	m_aiGcRows.clear();
+	m_iGcLastTurn = -1;
+	m_aiUpkeepNow.clear();
+	m_aiUpkeepBase.clear();
+	m_aiUpkeepHistory.clear();
+	m_iUpkeepHistBlock = -1;
+	m_aiGoldTurns.clear();
+	m_iGoldTurnLast = -1;
+	m_iLedgerKinds = WTP_LEDGER_NUM;
+	m_iLedgerStart = -1;
+	m_aiLedgerTotals.clear();
+	m_aiLedgerTurns.clear();
+	m_iLedgerTurnLast = -1;
+	m_aiLedgerEntries.clear();
+	m_iLedgerBlock = -1;
+	m_mapLedgerCityTurns.clear();
+	m_mapLedgerIndex.clear();
+	m_bExpertAutoBuy = defaultExpertAutoBuy;
+	m_iExpertBuyReserve = defaultExpertBuyReserve;
+	m_aExpertQueueUnits.clear();
+	m_iExpertFetchShip = defaultExpertFetchShip;
+	m_iExpertQueueRevision = 0;
 
 	m_eID = eID;
 	updateTeamType();
@@ -771,6 +897,7 @@ void CvPlayer::resetSavedData(PlayerTypes eID, bool bConstructorCall)
 	m_aDocksNextUnits.clear();
 	m_achievesGained.clear();
 	m_achievesTurn.clear();
+	m_aiNativeWaypoints.clear();
 	m_triggersFired.clear();
 
 	// R&R, ray, Bargaining - START
@@ -825,6 +952,8 @@ void CvPlayer::read(CvSavegameReader reader)
 	// As long as each variable has a UnitSavegameVariables "header", order doesn't matter.
 	// Variables can be read in any order and any number of variables can be skipped.
 	bool bContinue = true;
+	bool bOldGoldHistory = false; // (a history in blocks of 5 turns was read: converted after the loop)
+	bool bOldUpkeepHistory = false;
 	while (bContinue)
 	{
 		SavegameVariableTypes eType;
@@ -1074,6 +1203,7 @@ void CvPlayer::read(CvSavegameReader reader)
 		case PlayerSave_chievesGained: reader.Read(m_achievesGained); break;
 		case PlayerSave_chievesTurn: reader.Read(m_achievesTurn); break;
 		case PlayerSave_triggersFired: reader.Read(m_triggersFired); break;
+		case PlayerSave_NativeWaypoints: reader.Read(m_aiNativeWaypoints); break;
 
 		case PlayerSave_OppressometerDiscriminationModifier: reader.Discard<int>(); break;
 		case PlayerSave_OppressometerForcedLaborModifier: reader.Discard<int>(); break;
@@ -1081,6 +1211,103 @@ void CvPlayer::read(CvSavegameReader reader)
 		case PlayerSave_WillingToBargain_Enummap: reader.Read(m_em_bWillingToBargain); break;
 		case PlayerSave_TimeNoTrade_Enummap: reader.Read(m_em_iTimeNoTrade); break;
 		case PlayerSave_TimerUsedShipsAndImmigrants: reader.Read(m_em_TimerUsedShipsAndImmigrants); break;
+		case PlayerSave_TaxMigrationDone: reader.Read(m_bTaxMigrationDone); break;
+		case PlayerSave_ExpertQueue:
+		{
+			std::vector<int> aiData;
+			reader.Read(aiData);
+			const bool bNewMarker = !aiData.empty() && aiData[0] == EXPERT_QUEUE_SAVE_MARKER;
+			const bool bMarker = bNewMarker || (!aiData.empty() && aiData[0] == -3); // with ranks
+			const bool bOldMarker = !aiData.empty() && aiData[0] == -2;
+			const unsigned int iInts = bNewMarker ? EXPERT_QUEUE_SAVE_INTS : (bMarker ? 7 : (bOldMarker ? 6 : 5));
+			for (unsigned int i = (bMarker || bOldMarker) ? 1 : 0; i + iInts <= aiData.size(); i += iInts)
+			{
+				ExpertQueueEntry kEntry;
+				kEntry.iID = aiData[i];
+				kEntry.eUnit = (UnitTypes)aiData[i + 1];
+				kEntry.iCityID = aiData[i + 2];
+				kEntry.eProfession = (ProfessionTypes)aiData[i + 3];
+				kEntry.iCityPlot = aiData[i + 4];
+				kEntry.iRank = bMarker ? std::max(0, aiData[i + 5]) : 0;
+				kEntry.iRankCity = (bMarker && kEntry.iRank > 0) ? aiData[i + 6] : -1;
+				kEntry.iSchoolCity = bNewMarker ? aiData[i + 7] : -1;
+				if (kEntry.iRankCity == -1)
+				{
+					kEntry.iRank = 0;
+				}
+				// drop entries that no longer match the XML (unit/profession list changed between versions)
+				if (kEntry.eUnit <= NO_UNIT || kEntry.eUnit >= NUM_UNIT_TYPES)
+				{
+					continue;
+				}
+				if (kEntry.eProfession < NO_PROFESSION || kEntry.eProfession >= NUM_PROFESSION_TYPES)
+				{
+					continue;
+				}
+				m_aExpertQueue.push_back(kEntry);
+			}
+			normalizeExpertQueueRanks();
+			break;
+		}
+		case PlayerSave_ExpertQueueNextID: reader.Read(m_iExpertQueueNextID); break;
+		case PlayerSave_TsLoss: reader.Read(m_aiTsLoss); break;
+		case PlayerSave_TsLossSnapCur: reader.Read(m_aiTsLossSnapCur); break;
+		case PlayerSave_TsLossSnapPrev: reader.Read(m_aiTsLossSnapPrev); break;
+		case PlayerSave_TsLossRecentBlock: reader.Read(m_iTsLossRecentBlock); break;
+		case PlayerSave_GoldHistory: reader.Read(m_aiGoldHistory); bOldGoldHistory = true; break;
+		case PlayerSave_GoldHistory1: reader.Read(m_aiGoldHistory); break;
+		case PlayerSave_GoldHistBlock: reader.Read(m_iGoldHistBlock); bOldGoldHistory = true; break;
+		case PlayerSave_GoldHistBlock1: reader.Read(m_iGoldHistBlock); break;
+		case PlayerSave_UpkeepNow: reader.Read(m_aiUpkeepNow); break;
+		case PlayerSave_UpkeepBase: reader.Read(m_aiUpkeepBase); break;
+		case PlayerSave_UpkeepHistory: reader.Read(m_aiUpkeepHistory); bOldUpkeepHistory = true; break;
+		case PlayerSave_UpkeepHistory1: reader.Read(m_aiUpkeepHistory); break;
+		case PlayerSave_UpkeepHistBlock: reader.Read(m_iUpkeepHistBlock); bOldUpkeepHistory = true; break;
+		case PlayerSave_UpkeepHistBlock1: reader.Read(m_iUpkeepHistBlock); break;
+		case PlayerSave_GsIds: reader.Read(m_aiGsIds); break;
+		case PlayerSave_GsRows: reader.Read(m_aiGsRows); break;
+		case PlayerSave_GsLastTurn: reader.Read(m_iGsLastTurn); break;
+		case PlayerSave_GcIds: reader.Read(m_aiGcIds); break;
+		case PlayerSave_GcRows: reader.Read(m_aiGcRows); break;
+		case PlayerSave_GcLastTurn: reader.Read(m_iGcLastTurn); break;
+		case PlayerSave_GoldTurns: reader.Read(m_aiGoldTurns); break;
+		case PlayerSave_GoldTurnLast: reader.Read(m_iGoldTurnLast); break;
+		case PlayerSave_LedgerKinds: reader.Read(m_iLedgerKinds); break;
+		case PlayerSave_LedgerStart: reader.Read(m_iLedgerStart); break;
+		case PlayerSave_LedgerTotals: reader.Read(m_aiLedgerTotals); break;
+		case PlayerSave_LedgerTurns: reader.Read(m_aiLedgerTurns); break;
+		case PlayerSave_LedgerTurnLast: reader.Read(m_iLedgerTurnLast); break;
+		case PlayerSave_LedgerEntries: reader.Read(m_aiLedgerEntries); break;
+		case PlayerSave_LedgerBlock: reader.Read(m_iLedgerBlock); break;
+		case PlayerSave_LedgerCities:
+			{
+				// city ID, number of values, the values (income and expenses per turn)
+				std::vector<int> aiFlat;
+				reader.Read(aiFlat);
+				m_mapLedgerCityTurns.clear();
+				for (int iPos = 0; iPos + 2 <= (int)aiFlat.size();)
+				{
+					const int iCount = std::max(0, std::min(aiFlat[iPos + 1], (int)aiFlat.size() - iPos - 2));
+					m_mapLedgerCityTurns[aiFlat[iPos]] = std::vector<int>(aiFlat.begin() + iPos + 2, aiFlat.begin() + iPos + 2 + iCount);
+					iPos += 2 + iCount;
+				}
+			}
+			break;
+		case PlayerSave_ExpertAutoBuy: reader.Read(m_bExpertAutoBuy); break;
+		case PlayerSave_ExpertBuyReserve: reader.Read(m_iExpertBuyReserve); break;
+		case PlayerSave_ExpertQueueUnits:
+		{
+			// pairs: unit ID, turn it was bought in Europe (-1 = graduate)
+			std::vector<int> aiData;
+			reader.Read(aiData);
+			m_aExpertQueueUnits.clear();
+			for (unsigned int i = 0; i + 1 < aiData.size(); i += 2)
+			{
+				m_aExpertQueueUnits.push_back(std::make_pair(aiData[i], aiData[i + 1]));
+			}
+			break;
+		}
+		case PlayerSave_ExpertFetchShip: reader.Read(m_iExpertFetchShip); break;
 
 		case PlayerSave_CacheUpdate:
 			// Updating cache prior to reading anything, which relies on cache to load properly or set other caches
@@ -1107,6 +1334,18 @@ void CvPlayer::read(CvSavegameReader reader)
 			++i;
 		}
 	}
+
+	// WTP: the histories of the treasury (a value per block: kept for all turns of the block) and of the military upkeep (sums) of a save with blocks of 5 turns
+	if (bOldGoldHistory)
+	{
+		wtpStatsConvertOldHistory(m_aiGoldHistory, m_iGoldHistBlock, 1, false);
+	}
+	if (bOldUpkeepHistory)
+	{
+		wtpStatsConvertOldHistory(m_aiUpkeepHistory, m_iUpkeepHistBlock, UPH_SIZE, true);
+	}
+	convertLedgerKinds(); // WTP: a ledger with fewer kinds (older version)
+	m_mapLedgerIndex.clear();
 
 	// We need to defer this until we have loaded the actual m_units
 	if (iTempUnitId != -1)
@@ -1383,6 +1622,7 @@ void CvPlayer::write(CvSavegameWriter writer)
 	writer.Write(PlayerSave_chievesGained, m_achievesGained);
 	writer.Write(PlayerSave_chievesTurn, m_achievesTurn);
 	writer.Write(PlayerSave_triggersFired, m_triggersFired);
+	writer.Write(PlayerSave_NativeWaypoints, m_aiNativeWaypoints);
 
 	// forces a cache update on read
 	// Anything relying on CivEffect should be below this
@@ -1400,6 +1640,114 @@ void CvPlayer::write(CvSavegameWriter writer)
 	writer.Write(PlayerSave_WillingToBargain_Enummap, m_em_bWillingToBargain);
 	writer.Write(PlayerSave_TimeNoTrade_Enummap, m_em_iTimeNoTrade);
 	writer.Write(PlayerSave_TimerUsedShipsAndImmigrants, m_em_TimerUsedShipsAndImmigrants);
+	writer.Write(PlayerSave_TaxMigrationDone, m_bTaxMigrationDone, defaultTaxMigrationDone);
+
+	// expert queue - start
+	{
+		std::vector<int> aiData;
+		aiData.reserve(1 + m_aExpertQueue.size() * EXPERT_QUEUE_SAVE_INTS);
+		aiData.push_back(EXPERT_QUEUE_SAVE_MARKER);
+		for (unsigned int i = 0; i < m_aExpertQueue.size(); ++i)
+		{
+			const ExpertQueueEntry& kEntry = m_aExpertQueue[i];
+			aiData.push_back(kEntry.iID);
+			aiData.push_back(kEntry.eUnit);
+			aiData.push_back(kEntry.iCityID);
+			aiData.push_back(kEntry.eProfession);
+			aiData.push_back(kEntry.iCityPlot);
+			aiData.push_back(kEntry.iRank);
+			aiData.push_back(kEntry.iRankCity);
+			aiData.push_back(kEntry.iSchoolCity);
+		}
+		writer.Write(PlayerSave_ExpertQueue, aiData);
+	}
+	writer.Write(PlayerSave_ExpertQueueNextID, m_iExpertQueueNextID, defaultExpertQueueNextID);
+	if (!m_aiTsLoss.empty())
+	{
+		writer.Write(PlayerSave_TsLoss, m_aiTsLoss);
+	}
+	if (!m_aiTsLossSnapCur.empty())
+	{
+		writer.Write(PlayerSave_TsLossSnapCur, m_aiTsLossSnapCur);
+	}
+	if (!m_aiTsLossSnapPrev.empty())
+	{
+		writer.Write(PlayerSave_TsLossSnapPrev, m_aiTsLossSnapPrev);
+	}
+	writer.Write(PlayerSave_TsLossRecentBlock, m_iTsLossRecentBlock, -1);
+	if (!m_aiGoldHistory.empty())
+	{
+		writer.Write(PlayerSave_GoldHistory1, m_aiGoldHistory);
+	}
+	writer.Write(PlayerSave_GoldHistBlock1, m_iGoldHistBlock, -1);
+	if (!m_aiUpkeepNow.empty())
+	{
+		writer.Write(PlayerSave_UpkeepNow, m_aiUpkeepNow);
+	}
+	if (!m_aiUpkeepBase.empty())
+	{
+		writer.Write(PlayerSave_UpkeepBase, m_aiUpkeepBase);
+	}
+	if (!m_aiUpkeepHistory.empty())
+	{
+		writer.Write(PlayerSave_UpkeepHistory1, m_aiUpkeepHistory);
+	}
+	writer.Write(PlayerSave_UpkeepHistBlock1, m_iUpkeepHistBlock, -1);
+	if (!m_aiGsIds.empty())
+	{
+		writer.Write(PlayerSave_GsIds, m_aiGsIds);
+	}
+	if (!m_aiGsRows.empty())
+	{
+		writer.Write(PlayerSave_GsRows, m_aiGsRows);
+	}
+	writer.Write(PlayerSave_GsLastTurn, m_iGsLastTurn, -1);
+	if (!m_aiGcIds.empty())
+	{
+		writer.Write(PlayerSave_GcIds, m_aiGcIds);
+	}
+	if (!m_aiGcRows.empty())
+	{
+		writer.Write(PlayerSave_GcRows, m_aiGcRows);
+	}
+	writer.Write(PlayerSave_GcLastTurn, m_iGcLastTurn, -1);
+	if (!m_aiGoldTurns.empty())
+	{
+		writer.Write(PlayerSave_GoldTurns, m_aiGoldTurns);
+	}
+	writer.Write(PlayerSave_GoldTurnLast, m_iGoldTurnLast, -1);
+	if (m_iLedgerStart >= 0)
+	{
+		writer.Write(PlayerSave_LedgerKinds, m_iLedgerKinds, -1); // (always written: a save without it has no ledger)
+		writer.Write(PlayerSave_LedgerStart, m_iLedgerStart, -1);
+		writer.Write(PlayerSave_LedgerTotals, m_aiLedgerTotals);
+		writer.Write(PlayerSave_LedgerTurns, m_aiLedgerTurns);
+		writer.Write(PlayerSave_LedgerTurnLast, m_iLedgerTurnLast, -1);
+		writer.Write(PlayerSave_LedgerEntries, m_aiLedgerEntries);
+		writer.Write(PlayerSave_LedgerBlock, m_iLedgerBlock, -1);
+		std::vector<int> aiFlat;
+		for (std::map<int, std::vector<int> >::const_iterator it = m_mapLedgerCityTurns.begin(); it != m_mapLedgerCityTurns.end(); ++it)
+		{
+			aiFlat.push_back(it->first);
+			aiFlat.push_back((int)it->second.size());
+			aiFlat.insert(aiFlat.end(), it->second.begin(), it->second.end());
+		}
+		writer.Write(PlayerSave_LedgerCities, aiFlat);
+	}
+	writer.Write(PlayerSave_ExpertAutoBuy, m_bExpertAutoBuy, defaultExpertAutoBuy);
+	writer.Write(PlayerSave_ExpertBuyReserve, m_iExpertBuyReserve, defaultExpertBuyReserve);
+	if (!m_aExpertQueueUnits.empty())
+	{
+		std::vector<int> aiData;
+		for (unsigned int i = 0; i < m_aExpertQueueUnits.size(); ++i)
+		{
+			aiData.push_back(m_aExpertQueueUnits[i].first);
+			aiData.push_back(m_aExpertQueueUnits[i].second);
+		}
+		writer.Write(PlayerSave_ExpertQueueUnits, aiData);
+	}
+	writer.Write(PlayerSave_ExpertFetchShip, m_iExpertFetchShip, defaultExpertFetchShip);
+	// expert queue - end
 
 	writer.Write(PlayerSave_END);
 }

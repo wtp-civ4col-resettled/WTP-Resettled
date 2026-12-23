@@ -15,6 +15,16 @@ import CvScreensInterface
 from CvPythonExtensions import *
 
 gc = CyGlobalContext()
+
+# WTP: the player is a human or the human slot while the AI plays it (autoplay: the game then sees the player as no human, the quests of the
+# trade races go on for it: the amounts, the standings and the messages of the leadership changes are those of a human player)
+def isHumanSide(player):
+	try:
+		if player.isHuman():
+			return True
+		return player.getID() == CyGame().getActivePlayer() and CyGame().getAIAutoPlay() != 0
+	except:
+		return False
 localText = CyTranslator()
 
 # ============================================================
@@ -788,6 +798,449 @@ def getHelpFestivity4(argsList):
 		szHelp += "\n" + localText.getText("TXT_KEY_EVENT_RELATION_KING_DECREASE", (event.getGenericParameter(3), king.getCivilizationAdjectiveKey()))
 	return szHelp
 
+# WTP: option 5 of the festival: the best is not enough - cigars, rum and gold for the King; the maximum tax rate and the tax rate fall
+FESTIVITY5_GOLD_PERCENT = 20
+FESTIVITY5_GOLD_MIN = 6000
+FESTIVITY5_TAX_DECREASE = 3
+
+def getFestivity5Gold(player):
+	return max(FESTIVITY5_GOLD_MIN, player.getGold() * FESTIVITY5_GOLD_PERCENT / 100)
+
+def CanDoFestivity5(argsList):
+	eEvent = argsList[1]
+	event = gc.getEventInfo(eEvent)
+	kTriggeredData = argsList[0]
+	iYield1 = gc.getInfoTypeForString("YIELD_CIGARS")
+	iYield2 = gc.getInfoTypeForString("YIELD_RUM")
+	player = gc.getPlayer(kTriggeredData.ePlayer)
+	city = player.getCity(kTriggeredData.iCityId)
+	if city.isNone():
+		return False
+	quantity = event.getGenericParameter(1)
+	Speed = gc.getGameSpeedInfo(CyGame().getGameSpeedType())
+	quantity = quantity * Speed.getStoragePercent()/100
+	if (city.getYieldStored(iYield1) < -quantity) or (city.getYieldStored(iYield2) < -quantity) :
+		return False
+	if player.getGold() < getFestivity5Gold(player):
+		return False
+	return True
+
+def applyFestivity5(argsList):
+	eEvent = argsList[1]
+	event = gc.getEventInfo(eEvent)
+	kTriggeredData = argsList[0]
+	player = gc.getPlayer(kTriggeredData.ePlayer)
+	eking = player.getParent()
+	king = gc.getPlayer(eking)
+	city = player.getCity(kTriggeredData.iCityId)
+	player.AI_changeAttitudeExtra(eking, event.getGenericParameter(3))
+	king.AI_changeAttitudeExtra(kTriggeredData.ePlayer, event.getGenericParameter(3))
+	iGold = getFestivity5Gold(player)
+	player.changeGold(-iGold)
+	iYield = gc.getInfoTypeForString("YIELD_CIGARS")
+	iPrice = king.getYieldBuyPrice(iYield)
+	quantity = event.getGenericParameter(1)
+	Speed = gc.getGameSpeedInfo(CyGame().getGameSpeedType())
+	quantity = quantity * Speed.getStoragePercent()/100
+	king.setYieldBuyPrice(iYield, iPrice+event.getGenericParameter(2), 1)
+	city.changeYieldStored(iYield, quantity)
+	iYield = gc.getInfoTypeForString("YIELD_RUM")
+	iPrice = king.getYieldBuyPrice(iYield)
+	king.setYieldBuyPrice(iYield, iPrice+event.getGenericParameter(2), 1)
+	city.changeYieldStored(iYield, quantity)
+	for iStep in range(event.getGenericParameter(4)):
+		player.NBMOD_DecreaseMaxTaxRate()
+	iTaxDecrease = min(FESTIVITY5_TAX_DECREASE, player.getTaxRate())
+	if iTaxDecrease > 0:
+		player.changeTaxRate(-iTaxDecrease)
+
+def getHelpFestivity5(argsList):
+	eEvent = argsList[1]
+	event = gc.getEventInfo(eEvent)
+	kTriggeredData = argsList[0]
+	player = gc.getPlayer(kTriggeredData.ePlayer)
+	eking = player.getParent()
+	king = gc.getPlayer(eking)
+	city = player.getCity(kTriggeredData.iCityId)
+	iYield1 = gc.getInfoTypeForString("YIELD_CIGARS")
+	iYield2 = gc.getInfoTypeForString("YIELD_RUM")
+	quantity = event.getGenericParameter(1)
+	Speed = gc.getGameSpeedInfo(CyGame().getGameSpeedType())
+	quantity = quantity * Speed.getStoragePercent()/100
+	szHelp = localText.getText("TXT_KEY_EVENT_FESTIVITY_5_HELP", ())
+	szHelp += "\n" + localText.getText("TXT_KEY_EVENT_YIELD_LOOSE", (quantity,  gc.getYieldInfo(iYield1).getChar(), city.getNameKey()))
+	szHelp += "\n" + localText.getText("TXT_KEY_EVENT_YIELD_LOOSE", (quantity,  gc.getYieldInfo(iYield2).getChar(), city.getNameKey()))
+	szHelp += "\n" + localText.getText("TXT_KEY_EVENT_GOLD_LOOSE", (-getFestivity5Gold(player),))
+	szHelp += "\n" + localText.getText("TXT_KEY_EVENT_PRICE_INCREASE", (event.getGenericParameter(2), gc.getYieldInfo(iYield1).getChar(), king.getCivilizationShortDescriptionKey()))
+	szHelp += "\n" + localText.getText("TXT_KEY_EVENT_PRICE_INCREASE", (event.getGenericParameter(2), gc.getYieldInfo(iYield2).getChar(), king.getCivilizationShortDescriptionKey()))
+	iNewMax = max(gc.getDefineINT("MIN_TAX_RATE"), player.NBMOD_GetMaxTaxRate() - event.getGenericParameter(4) * GlobalDefines.DECREASE_MAX_TAX_RATE)
+	szHelp += "\n" + localText.getText("TXT_KEY_EVENT_MAXTAXDECREASE", (iNewMax - player.NBMOD_GetMaxTaxRate(), iNewMax))
+	iTaxDecrease = min(FESTIVITY5_TAX_DECREASE, player.getTaxRate())
+	if iTaxDecrease > 0:
+		szHelp += "\n" + localText.getText("TXT_KEY_EVENT_TAX_DECREASE", (iTaxDecrease, player.getTaxRate() - iTaxDecrease))
+	szHelp += "\n" + localText.getText("TXT_KEY_EVENT_RELATION_KING_INCREASE", (event.getGenericParameter(3), king.getCivilizationAdjectiveKey()))
+	return szHelp
+
+CORRUPT4_TAX_DECREASE = 2
+CORRUPT4_MAX_DECREASE = 1
+
+def applyCorruptStatesman4(argsList):
+	eEvent = argsList[1]
+	event = gc.getEventInfo(eEvent)
+	kTriggeredData = argsList[0]
+	player = gc.getPlayer(kTriggeredData.ePlayer)
+	if player.isNone():
+		return
+	eking = player.getParent()
+	king = gc.getPlayer(eking)
+	player.AI_changeAttitudeExtra(eking, event.getGenericParameter(3))
+	king.AI_changeAttitudeExtra(kTriggeredData.ePlayer, event.getGenericParameter(3))
+	player.NBMOD_ChangeMaxTaxRate(-CORRUPT4_MAX_DECREASE)
+	iTaxDecrease = min(CORRUPT4_TAX_DECREASE, player.getTaxRate())
+	if iTaxDecrease > 0:
+		player.changeTaxRate(-iTaxDecrease)
+	city = player.getCity(kTriggeredData.iCityId)
+	if city is None or city.isNone() or city.getOwner() != player.getID():
+		return
+	iStatesmanClass = gc.getInfoTypeForString("UNITCLASS_STATESMAN")
+	if iStatesmanClass != -1:
+		_removeFirstUnitClassFromCityPopulation(city, iStatesmanClass)
+
+def canDoCorruptStatesman4(argsList):
+	eEvent = argsList[1]
+	event = gc.getEventInfo(eEvent)
+	kTriggeredData = argsList[0]
+	player = gc.getPlayer(kTriggeredData.ePlayer)
+	if player.isNone():
+		return False
+	if player.getGold() < -event.getGold():
+		return False
+	return True
+
+def getHelpCorruptStatesman4(argsList):
+	eEvent = argsList[1]
+	event = gc.getEventInfo(eEvent)
+	kTriggeredData = argsList[0]
+	player = gc.getPlayer(kTriggeredData.ePlayer)
+	king = gc.getPlayer(player.getParent())
+	iNewMax = max(gc.getDefineINT("MIN_TAX_RATE"), player.NBMOD_GetMaxTaxRate() - CORRUPT4_MAX_DECREASE)
+	szHelp = localText.getText("TXT_KEY_EVENT_MAXTAXDECREASE", (iNewMax - player.NBMOD_GetMaxTaxRate(), iNewMax))
+	iTaxDecrease = min(CORRUPT4_TAX_DECREASE, player.getTaxRate())
+	if iTaxDecrease > 0:
+		szHelp += "\n" + localText.getText("TXT_KEY_EVENT_TAX_DECREASE", (iTaxDecrease, player.getTaxRate() - iTaxDecrease))
+	szHelp += "\n" + localText.getText("TXT_KEY_EVENT_RELATION_KING_INCREASE", (event.getGenericParameter(3), king.getCivilizationAdjectiveKey()))
+	szHelp += "\n" + localText.getText("TXT_KEY_EVENT_CORRUPT_STATESMAN_REMOVE_ONE_STATESMAN", ())
+	return szHelp
+
+BUTCHER4_TAX_DECREASE = 2
+BUTCHER4_MAX_DECREASE = 2
+
+def canDoHangButcher4(argsList):
+	kTriggeredData = argsList[0]
+	player = gc.getPlayer(kTriggeredData.ePlayer)
+	if player.isNone():
+		return False
+	if player.getGold() < -gc.getEventInfo(argsList[1]).getGold():
+		return False
+	city = player.getCity(kTriggeredData.iCityId)
+	if city is None or city.isNone():
+		return False
+	iButcherClass = gc.getInfoTypeForString("UNITCLASS_BUTCHER")
+	if iButcherClass == -1:
+		return False
+	return _countUnitClassInCityPopulation(city, iButcherClass) >= 1
+
+def applyHangButcher4(argsList):
+	eEvent = argsList[1]
+	event = gc.getEventInfo(eEvent)
+	kTriggeredData = argsList[0]
+	player = gc.getPlayer(kTriggeredData.ePlayer)
+	if player.isNone():
+		return
+	eking = player.getParent()
+	king = gc.getPlayer(eking)
+	player.AI_changeAttitudeExtra(eking, event.getGenericParameter(3))
+	king.AI_changeAttitudeExtra(kTriggeredData.ePlayer, event.getGenericParameter(3))
+	player.NBMOD_ChangeMaxTaxRate(-BUTCHER4_MAX_DECREASE)
+	iTaxDecrease = min(BUTCHER4_TAX_DECREASE, player.getTaxRate())
+	if iTaxDecrease > 0:
+		player.changeTaxRate(-iTaxDecrease)
+	city = player.getCity(kTriggeredData.iCityId)
+	if city is None or city.isNone() or city.getOwner() != player.getID():
+		return
+	iButcherClass = gc.getInfoTypeForString("UNITCLASS_BUTCHER")
+	if iButcherClass != -1:
+		_removeFirstUnitClassFromCityPopulation(city, iButcherClass)
+
+def getHelpHangButcher4(argsList):
+	eEvent = argsList[1]
+	event = gc.getEventInfo(eEvent)
+	kTriggeredData = argsList[0]
+	player = gc.getPlayer(kTriggeredData.ePlayer)
+	king = gc.getPlayer(player.getParent())
+	iNewMax = max(gc.getDefineINT("MIN_TAX_RATE"), player.NBMOD_GetMaxTaxRate() - BUTCHER4_MAX_DECREASE)
+	szHelp = localText.getText("TXT_KEY_EVENT_MAXTAXDECREASE", (iNewMax - player.NBMOD_GetMaxTaxRate(), iNewMax))
+	iTaxDecrease = min(BUTCHER4_TAX_DECREASE, player.getTaxRate())
+	if iTaxDecrease > 0:
+		szHelp += "\n" + localText.getText("TXT_KEY_EVENT_TAX_DECREASE", (iTaxDecrease, player.getTaxRate() - iTaxDecrease))
+	szHelp += "\n" + localText.getText("TXT_KEY_EVENT_RELATION_KING_INCREASE", (event.getGenericParameter(3), king.getCivilizationAdjectiveKey()))
+	szHelp += "\n" + localText.getText("TXT_KEY_EVENT_REMOVE_ONE_BUTCHER", ())
+	return szHelp
+
+# ---- King's dispatch (maximum tax below the paid rate) ----
+DISPATCH_TAX_STEP = 2
+DISPATCH_FEVER_COCA = 400
+DISPATCH_FEVER_GOLD = 4000
+
+def _dispatchWarEnemy(player):
+	# True if the player is at war with a native tribe or another nation (not its own king)
+	eKing = player.getParent()
+	for iPlayer in range(gc.getMAX_PLAYERS()):
+		if iPlayer == player.getID() or iPlayer == eKing:
+			continue
+		loopPlayer = gc.getPlayer(iPlayer)
+		if not loopPlayer.isAlive():
+			continue
+		if loopPlayer.isEurope():
+			continue
+		if gc.getTeam(player.getTeam()).isAtWar(loopPlayer.getTeam()):
+			return True
+	return False
+
+def _dispatchCanTrigger(argsList, bWar):
+	# (the callback PythonCanDo of a trigger gets only the triggered data: argsList[0])
+	kTriggeredData = argsList[0]
+	ePlayer = kTriggeredData.ePlayer
+	player = gc.getPlayer(ePlayer)
+	if player.isNone() or not player.isPlayable() or player.isNative() or not player.isHuman():
+		return False
+	if player.isInRevolution():
+		return False
+	if not gc.getPlayer(player.getParent()).isEurope():
+		return False
+	capital = player.getCapitalCity()
+	if capital is None or capital.isNone():
+		return False
+	# the event is about the capital: the trigger picked a city at random, so the capital is set as the city of the event (python may change the data)
+	kTriggeredData.iCityId = capital.getID()
+	kTriggeredData.iPlotX = capital.getX()
+	kTriggeredData.iPlotY = capital.getY()
+	if player.NBMOD_GetMaxTaxRate() >= player.getTaxRate():
+		return False
+	return _dispatchWarEnemy(player) == bWar
+
+def canTriggerKingDispatchWar(argsList):
+	return _dispatchCanTrigger(argsList, True)
+
+def canTriggerKingDispatchPeace(argsList):
+	return _dispatchCanTrigger(argsList, False)
+
+def _dispatchPickNative(player, city):
+	# bad-tempered tribe (attitude below zero towards us) on the same continent, not yet at war with us; worst attitude first
+	iArea = city.area().getID()
+	iBest = None
+	iBestVal = 0
+	for iPlayer in range(gc.getMAX_PLAYERS()):
+		loopPlayer = gc.getPlayer(iPlayer)
+		if not loopPlayer.isAlive() or not loopPlayer.isNative():
+			continue
+		if gc.getTeam(loopPlayer.getTeam()).isAtWar(player.getTeam()):
+			continue
+		iVal = loopPlayer.AI_getAttitudeVal(player.getID())
+		if iVal >= 0:
+			continue
+		bSameArea = False
+		(nCity, iter) = loopPlayer.firstCity(True)
+		while(nCity):
+			if nCity.area().getID() == iArea:
+				bSameArea = True
+				break
+			(nCity, iter) = loopPlayer.nextCity(iter, True)
+		if not bSameArea:
+			continue
+		if iBest is None or iVal < iBestVal:
+			iBest = iPlayer
+			iBestVal = iVal
+	return iBest
+
+def _dispatchBoycottYield(player):
+	# goods in ascending order of the king's buy price (food excluded): start with the cheapest and climb to the next dearer
+	# good as long as that one has a larger stock in the capital; stop at the first dearer good with the same or a smaller stock
+	capital = player.getCapitalCity()
+	if capital is None or capital.isNone():
+		return -1
+	king = gc.getPlayer(player.getParent())
+	iFood = gc.getInfoTypeForString("YIELD_FOOD")
+	lCandidates = []
+	for iYield in range(gc.getNumYieldInfos()):
+		if iYield == iFood:
+			continue
+		if not gc.getYieldInfo(iYield).isCargo():
+			continue
+		if not player.isYieldEuropeTradable(iYield):
+			continue
+		lCandidates.append((king.getYieldBuyPrice(iYield), iYield))
+	lCandidates.sort()
+	if len(lCandidates) == 0:
+		return -1
+	iBest = lCandidates[0][1]
+	iBestStock = capital.getYieldStored(iBest)
+	for iIndex in range(1, len(lCandidates)):
+		iYield = lCandidates[iIndex][1]
+		iStock = capital.getYieldStored(iYield)
+		if iStock > iBestStock:
+			iBest = iYield
+			iBestStock = iStock
+		else:
+			break
+	if iBestStock <= 0:
+		return -1
+	return iBest
+
+def _dispatchCity(kTriggeredData):
+	player = gc.getPlayer(kTriggeredData.ePlayer)
+	city = player.getCity(kTriggeredData.iCityId)
+	if city is None or city.isNone():
+		return None
+	return city
+
+# option 1: the king finances our military -> maximum tax -2 (only at war)
+def applyKingDispatch1(argsList):
+	player = gc.getPlayer(argsList[0].ePlayer)
+	player.NBMOD_ChangeMaxTaxRate(-DISPATCH_TAX_STEP)
+
+def getHelpKingDispatch1(argsList):
+	player = gc.getPlayer(argsList[0].ePlayer)
+	iNewMax = max(gc.getDefineINT("MIN_TAX_RATE"), player.NBMOD_GetMaxTaxRate() - DISPATCH_TAX_STEP)
+	return localText.getText("TXT_KEY_EVENT_MAXTAXDECREASE", (iNewMax - player.NBMOD_GetMaxTaxRate(), iNewMax))
+
+# option 2: declare war on a bad-tempered tribe, paid tax -2
+def canDoKingDispatch2(argsList):
+	player = gc.getPlayer(argsList[0].ePlayer)
+	city = _dispatchCity(argsList[0])
+	if city is None:
+		return False
+	return _dispatchPickNative(player, city) is not None
+
+def applyKingDispatch2(argsList):
+	player = gc.getPlayer(argsList[0].ePlayer)
+	city = _dispatchCity(argsList[0])
+	if city is None:
+		return
+	iNative = _dispatchPickNative(player, city)
+	if iNative is not None:
+		native = gc.getPlayer(iNative)
+		gc.getTeam(native.getTeam()).declareWar(player.getTeam(), False, WarPlanTypes.WARPLAN_LIMITED)
+	iDecrease = min(DISPATCH_TAX_STEP, player.getTaxRate())
+	if iDecrease > 0:
+		player.changeTaxRate(-iDecrease)
+
+def getHelpKingDispatch2(argsList):
+	player = gc.getPlayer(argsList[0].ePlayer)
+	city = _dispatchCity(argsList[0])
+	szHelp = u""
+	if city is not None:
+		iNative = _dispatchPickNative(player, city)
+		if iNative is not None:
+			szHelp = localText.getText("TXT_KEY_EVENT_DISPATCH_DECLARE_WAR", (gc.getPlayer(iNative).getCivilizationDescription(0),))
+	iDecrease = min(DISPATCH_TAX_STEP, player.getTaxRate())
+	if iDecrease > 0:
+		if szHelp:
+			szHelp += u"\n"
+		szHelp += localText.getText("TXT_KEY_EVENT_TAX_DECREASE", (iDecrease, player.getTaxRate() - iDecrease))
+	return szHelp
+
+# option 3: the king's fever -> 400 coca leaves, 4000 gold (event gold), a doctor; favor +2, paid tax -2
+def canDoKingDispatch3(argsList):
+	kTriggeredData = argsList[0]
+	event = gc.getEventInfo(argsList[1])
+	player = gc.getPlayer(kTriggeredData.ePlayer)
+	city = _dispatchCity(kTriggeredData)
+	if city is None:
+		return False
+	if player.getGold() < -event.getGold():
+		return False
+	if city.getYieldStored(gc.getInfoTypeForString("YIELD_COCA_LEAVES")) < DISPATCH_FEVER_COCA:
+		return False
+	if _countUnitClassInCityPopulation(city, gc.getInfoTypeForString("UNITCLASS_DOCTOR")) < 1:
+		return False
+	return True
+
+def applyKingDispatch3(argsList):
+	kTriggeredData = argsList[0]
+	event = gc.getEventInfo(argsList[1])
+	player = gc.getPlayer(kTriggeredData.ePlayer)
+	eking = player.getParent()
+	king = gc.getPlayer(eking)
+	player.AI_changeAttitudeExtra(eking, event.getGenericParameter(3))
+	king.AI_changeAttitudeExtra(kTriggeredData.ePlayer, event.getGenericParameter(3))
+	iDecrease = min(DISPATCH_TAX_STEP, player.getTaxRate())
+	if iDecrease > 0:
+		player.changeTaxRate(-iDecrease)
+	city = _dispatchCity(kTriggeredData)
+	if city is None:
+		return
+	city.changeYieldStored(gc.getInfoTypeForString("YIELD_COCA_LEAVES"), -DISPATCH_FEVER_COCA)
+	iDoctorClass = gc.getInfoTypeForString("UNITCLASS_DOCTOR")
+	if iDoctorClass != -1:
+		_removeFirstUnitClassFromCityPopulation(city, iDoctorClass)
+
+def getHelpKingDispatch3(argsList):
+	kTriggeredData = argsList[0]
+	event = gc.getEventInfo(argsList[1])
+	player = gc.getPlayer(kTriggeredData.ePlayer)
+	king = gc.getPlayer(player.getParent())
+	city = _dispatchCity(kTriggeredData)
+	iCoca = gc.getInfoTypeForString("YIELD_COCA_LEAVES")
+	szHelp = u""
+	if city is not None:
+		szHelp = localText.getText("TXT_KEY_EVENT_YIELD_LOOSE", (-DISPATCH_FEVER_COCA, gc.getYieldInfo(iCoca).getChar(), city.getNameKey()))
+		szHelp += u"\n" + localText.getText("TXT_KEY_EVENT_REMOVE_ONE_DOCTOR", ())
+	iDecrease = min(DISPATCH_TAX_STEP, player.getTaxRate())
+	if iDecrease > 0:
+		szHelp += u"\n" + localText.getText("TXT_KEY_EVENT_TAX_DECREASE", (iDecrease, player.getTaxRate() - iDecrease))
+	szHelp += u"\n" + localText.getText("TXT_KEY_EVENT_RELATION_KING_INCREASE", (event.getGenericParameter(3), king.getCivilizationAdjectiveKey()))
+	return szHelp
+
+# option 4: refuse -> favor -2, paid and maximum tax +2, cheapest good with the largest stock in the capital is boycotted
+def applyKingDispatch4(argsList):
+	kTriggeredData = argsList[0]
+	event = gc.getEventInfo(argsList[1])
+	player = gc.getPlayer(kTriggeredData.ePlayer)
+	eking = player.getParent()
+	king = gc.getPlayer(eking)
+	player.AI_changeAttitudeExtra(eking, event.getGenericParameter(3))
+	king.AI_changeAttitudeExtra(kTriggeredData.ePlayer, event.getGenericParameter(3))
+	player.NBMOD_ChangeMaxTaxRate(DISPATCH_TAX_STEP)
+	iIncrease = max(0, min(DISPATCH_TAX_STEP, GlobalDefines.MAX_TAX_RATE - player.getTaxRate()))
+	if iIncrease > 0:
+		player.changeTaxRate(iIncrease)
+	iYield = _dispatchBoycottYield(player)
+	if iYield != -1:
+		player.setYieldEuropeTradable(iYield, False)
+
+def getHelpKingDispatch4(argsList):
+	kTriggeredData = argsList[0]
+	event = gc.getEventInfo(argsList[1])
+	player = gc.getPlayer(kTriggeredData.ePlayer)
+	king = gc.getPlayer(player.getParent())
+	iNewMax = min(GlobalDefines.MAX_TAX_RATE, player.NBMOD_GetMaxTaxRate() + DISPATCH_TAX_STEP)
+	szHelp = localText.getText("TXT_KEY_EVENT_DISPATCH_MAXTAX_INCREASE", (iNewMax - player.NBMOD_GetMaxTaxRate(), iNewMax))
+	iIncrease = max(0, min(DISPATCH_TAX_STEP, GlobalDefines.MAX_TAX_RATE - player.getTaxRate()))
+	if iIncrease > 0:
+		szHelp += u"\n" + localText.getText("TXT_KEY_EVENT_DISPATCH_TAX_INCREASE", (iIncrease, player.getTaxRate() + iIncrease))
+	szHelp += u"\n" + localText.getText("TXT_KEY_EVENT_RELATION_KING_DECREASE", (event.getGenericParameter(3), king.getCivilizationAdjectiveKey()))
+	iYield = _dispatchBoycottYield(player)
+	if iYield != -1:
+		szHelp += u"\n" + localText.getText("TXT_KEY_EVENT_DISPATCH_BOYCOTT", (gc.getYieldInfo(iYield).getChar(), gc.getYieldInfo(iYield).getDescription()))
+	return szHelp
+
+# Counterblaste 1 and 2 (the tobacco counter-events) both name this function as callback (EVENT_COUNTERBLASTE_1/_2 in CIV4EventInfos.xml, like
+# their help texts and CanDoFestivity2). The effect is the one of the Festivity 2 option, only with the values of the event: cigar stock of the
+# colony (generic parameter 1), buy price of the King (2), favor of the King (3), maximum tax rate (4). So it is done by applyFestivity2.
+def applyCounterblaste1(argsList):
+	applyFestivity2(argsList)
+
 def getHelpCounterblaste1(argsList):
 	eEvent = argsList[1]
 	event = gc.getEventInfo(eEvent)
@@ -1371,7 +1824,7 @@ def applyDiscoveryLegendaryScoutXP(argsList):
 
 	_setDiscoveryLegendaryScoutLeftTurn(unit, -1)
 
-	CyInterface().addMessage(
+	CyGame().addMessage(
 		kTriggeredData.ePlayer,
 		True,
 		10,
@@ -2093,6 +2546,9 @@ def applyDiscoveryAttacked(argsList):
 	# Start soft cooldown
 	_startDiscoveryAttackedSoftCooldown(player)
   
+def getHelpDiscoveryAttacked(argsList):
+	return localText.getText("TXT_KEY_EVENT_DISCOVERY_EVENTS_ATTACKED_HELP", ())
+
 ######## Discovery Events ###########
 
 def canTriggerDiscoveryStart(argsList):
@@ -2131,6 +2587,21 @@ def canTriggerDiscoveryStart(argsList):
 		return False
 
 	return True
+
+# the unit test of the trigger (PythonCanDoUnit in CIV4EventTriggerInfos.xml), called by the DLL for every unit of every colonial player at every check
+# of the trigger (CvUnit::getTriggerValue). It was missing: every call failed, the game lost its arguments (a memory leak of about 3,000 Python
+# tuples per turn) and the DLL used an undefined result. The same conditions as canTriggerDiscoveryStart for the unit: a settler before the second city.
+def canTriggerDiscoveryStartUnit(argsList):
+	eTrigger, ePlayer, iUnitId = argsList
+	player = gc.getPlayer(ePlayer)
+	if player.isNone() or player.getNumCities() > 1:
+		return False
+	if not player.isPlayable() or player.isNative():
+		return False
+	unit = player.getUnit(iUnitId)
+	if unit is None or unit.isNone():
+		return False
+	return unit.getProfession() == gc.getInfoTypeForString("PROFESSION_SETTLER")
 
 def getHelpDiscoveryStart1(argsList):
 	kTriggeredData = argsList[0]
@@ -2275,7 +2746,7 @@ def _changeKingRelation(argsList, iChange):
 
 	if player.isHuman():
 		if iChange > 0:
-			CyInterface().addMessage(
+			CyGame().addMessage(
 				kTriggeredData.ePlayer,
 				False,
 				10,
@@ -2290,7 +2761,7 @@ def _changeKingRelation(argsList, iChange):
 				True
 			)
 		elif iChange < 0:
-			CyInterface().addMessage(
+			CyGame().addMessage(
 				kTriggeredData.ePlayer,
 				False,
 				10,
@@ -2409,7 +2880,7 @@ def applyDiscoveryFever(argsList):
 
 	# Player feedback
 	if player.isHuman():
-		CyInterface().addMessage(
+		CyGame().addMessage(
 			kTriggeredData.ePlayer,
 			True,
 			10,
@@ -2596,7 +3067,7 @@ def applyDiscoveryDesert(argsList):
 
 	# Player feedback
 	if player.isHuman():
-		CyInterface().addMessage(
+		CyGame().addMessage(
 			kTriggeredData.ePlayer,
 			True,
 			10,
@@ -3425,7 +3896,7 @@ def applyVolcano1(argsList):
 			plot = listPlots[gc.getGame().getSorenRandNum(len(listPlots), "Volcano event improvement destroyed")]
 			iImprovement = plot.getImprovementType()
 			szBuffer = localText.getText("TXT_KEY_EVENT_CITY_IMPROVEMENT_DESTROYED", (gc.getImprovementInfo(iImprovement).getTextKey(), ))
-			CyInterface().addMessage(kTriggeredData.ePlayer, False, gc.getEVENT_MESSAGE_TIME(), szBuffer, "AS2D_BOMBARDED", InterfaceMessageTypes.MESSAGE_TYPE_INFO, gc.getImprovementInfo(iImprovement).getButton(), gc.getInfoTypeForString("COLOR_RED"), plot.getX(), plot.getY(), True, True)
+			CyGame().addMessage(kTriggeredData.ePlayer, False, gc.getEVENT_MESSAGE_TIME(), szBuffer, "AS2D_BOMBARDED", InterfaceMessageTypes.MESSAGE_TYPE_INFO, gc.getImprovementInfo(iImprovement).getButton(), gc.getInfoTypeForString("COLOR_RED"), plot.getX(), plot.getY(), True, True)
 			if iImprovement in listRuins:
 				plot.setImprovementType(iRuins)
 			else:
@@ -5957,7 +6428,7 @@ def applyPirates1a(argsList):
 		unit.kill(False)
 
 		if player.isHuman():
-			CyInterface().addMessage(
+			CyGame().addMessage(
 				kTriggeredData.ePlayer,
 				False,
 				gc.getEVENT_MESSAGE_TIME(),
@@ -5965,9 +6436,9 @@ def applyPirates1a(argsList):
 					localText.getText("TXT_KEY_EVENT_PIRATES_1A_STOLEN", (szCityName,)),
 					ColorTypes(7)
 				),
-				None,
+				"",
 				InterfaceMessageTypes.MESSAGE_TYPE_MINOR_EVENT,
-				None,
+				"",
 				ColorTypes(7),
 				iX,
 				iY,
@@ -5983,7 +6454,7 @@ def applyPirates1a(argsList):
 	city.spawnBarbarianUnitOnAdjacentPlotOfCity(iPirateCutterClass)
 
 	if player.isHuman():
-		CyInterface().addMessage(
+		CyGame().addMessage(
 			kTriggeredData.ePlayer,
 			False,
 			gc.getEVENT_MESSAGE_TIME(),
@@ -5991,9 +6462,9 @@ def applyPirates1a(argsList):
 				localText.getText("TXT_KEY_EVENT_PIRATES_1A_CUTTER", (city.getName(),)),
 				ColorTypes(7)
 			),
-			None,
+			"",
 			InterfaceMessageTypes.MESSAGE_TYPE_MINOR_EVENT,
-			None,
+			"",
 			ColorTypes(7),
 			city.getX(),
 			city.getY(),
@@ -7053,7 +7524,8 @@ def applyKingPleased(argsList):
 	king = gc.getPlayer(eking)
 	player.AI_changeAttitudeExtra(eking, event.getGenericParameter(3))
 	king.AI_changeAttitudeExtra(kTriggeredData.ePlayer, event.getGenericParameter(3))
-	if event.getGenericParameter(4) == 1 :
+	# WTP: parameter 4 is the number of steps the maximum tax rate falls (the events with 2, 3 or 4 did nothing, only 1 was handled)
+	for iStep in range(event.getGenericParameter(4)):
 		player.NBMOD_DecreaseMaxTaxRate()
 
 def getHelpKingPleased(argsList):
@@ -7068,7 +7540,9 @@ def getHelpKingPleased(argsList):
 	if event.getGenericParameter(3) < 0 :
 		szHelp = localText.getText("TXT_KEY_EVENT_KING_ANGRY_HELP", ())
 	if event.getGenericParameter(4) > 0 :
-		szHelp += "\n" + localText.getText("TXT_KEY_EVENT_MAXTAXDECREASE", (-GlobalDefines.DECREASE_MAX_TAX_RATE, player.NBMOD_GetMaxTaxRate()-GlobalDefines.DECREASE_MAX_TAX_RATE))
+		# the steps of the decrease (parameter 4), not below the minimum
+		iNewMax = max(gc.getDefineINT("MIN_TAX_RATE"), player.NBMOD_GetMaxTaxRate() - event.getGenericParameter(4) * GlobalDefines.DECREASE_MAX_TAX_RATE)
+		szHelp += "\n" + localText.getText("TXT_KEY_EVENT_MAXTAXDECREASE", (iNewMax - player.NBMOD_GetMaxTaxRate(), iNewMax))
 	if event.getGenericParameter(4) < 0 :
 		szHelp += "\n" + localText.getText("TXT_KEY_EVENT_MAXTAXINCREASE", (-GlobalDefines.INCREASE_MAX_TAX_RATE, player.NBMOD_GetMaxTaxRate()-GlobalDefines.INCREASE_MAX_TAX_RATE))
 	if event.getGenericParameter(3) > 0 :
@@ -8829,6 +9303,40 @@ def canTriggerDiscoveryFailedTraderChange(argsList):
 	_setDiscoveryFailedTraderSelectedUnitData(player, unit.getID(), plot.getX(), plot.getY())
 	return True
 
+# Can the option be taken (EVENT_DISCOVERY_EVENTS_CHANGE_FAILED_TRADER_1)? The same checks as changeFailedTraderToExpertTrader makes before it
+# changes the unit, so that the gold (iGold of the event) is only paid when the stored failed trader is still there and still valid.
+def canDoDiscoveryFailedTraderChange(argsList):
+	kTriggeredData = argsList[0]
+	event = gc.getEventInfo(argsList[1])
+
+	player = gc.getPlayer(kTriggeredData.ePlayer)
+	if player.isNone():
+		return False
+	if not player.isPlayable():
+		return False
+	if player.isNative():
+		return False
+
+	if player.getGold() < -event.getGold():
+		return False
+
+	unit = _getStoredDiscoveryFailedTraderUnit(player)
+	if unit is None or unit.isNone():
+		return False
+
+	if not _isValidFailedTraderChangeUnit(player, unit, kTriggeredData.ePlayer):
+		return False
+
+	plot = unit.plot()
+	if plot is None or plot.isNone():
+		return False
+
+	iStoredPlotX, iStoredPlotY = _getDiscoveryFailedTraderSelectedPlot(player)
+	if plot.getX() != iStoredPlotX or plot.getY() != iStoredPlotY:
+		return False
+
+	return True
+
 def _getStoredDiscoveryFailedTraderUnit(player):
 	if player.isNone():
 		return None
@@ -8945,7 +9453,7 @@ def changeFailedTraderToExpertTrader(argsList):
 	_clearDiscoveryFailedTraderSelectedUnitData(player)
 
 	if bSeasoned:
-		CyInterface().addMessage(
+		CyGame().addMessage(
 			kTriggeredData.ePlayer,
 			True,
 			10,
@@ -10117,7 +10625,7 @@ def _showNativeTrainingProgressMessage(player, unit, iCount):
 	else:
 		szText = localText.getText("TXT_KEY_EVENT_NATIVE_TRAINING_PROGRESS_3", (unit.getNameKey(),))
 
-	CyInterface().addMessage(
+	CyGame().addMessage(
 		player.getID(),
 		True,
 		10,
@@ -10141,7 +10649,7 @@ def _showNativeTrainingVisitedVillageMessage(player, unit):
 
 	szText = localText.getText("TXT_KEY_EVENT_NATIVE_TRAINING_PROGRESS_VISITED_ONLY", (unit.getNameKey(),))
 
-	CyInterface().addMessage(
+	CyGame().addMessage(
 		player.getID(),
 		True,
 		10,
@@ -10517,7 +11025,7 @@ def applyStirredUpNativesHorsesQuestStart(argsList):
 	_sunHorsesSetNumber(player, _sunHorsesKeyPlotY(), nativeCity.getY())
 
 	if player.isHuman():
-		CyInterface().addMessage(
+		CyGame().addMessage(
 			kTriggeredData.ePlayer,
 			True,
 			gc.getEVENT_MESSAGE_TIME(),
@@ -10899,7 +11407,7 @@ def applyStirredUpNativesMusketsQuestStart(argsList):
 	_sunMusketsSetNumber(player, _sunMusketsKeyPlotY(), nativeCity.getY())
 
 	if player.isHuman():
-		CyInterface().addMessage(
+		CyGame().addMessage(
 			kTriggeredData.ePlayer,
 			True,
 			gc.getEVENT_MESSAGE_TIME(),
@@ -11346,7 +11854,7 @@ def _nlrMaintainReturnedPlots(player):
 				nativePlayer.AI_changeAttitudeExtra(player.getID(), -4)
 
 				if player.isHuman():
-					CyInterface().addMessage(
+					CyGame().addMessage(
 						player.getID(),
 						True,
 						gc.getEVENT_MESSAGE_TIME(),
@@ -11744,6 +12252,11 @@ def applyStirredUpNativesLandgrabbingGold(argsList):
 
 	player.changeGold(-iGold)
 	nativePlayer.changeGold(iGold)
+
+# help of the option "take up arms" (EVENT_STIRRED_UP_NATIVES_LANDGRABBING_1): the number of the attackers is generic parameter 2 of the event
+def getHelpNativeAttackCity(argsList):
+	event = gc.getEventInfo(argsList[1])
+	return localText.getText("TXT_KEY_EVENT_NATIVE_ATTACK_CITY_HELP", (max(1, event.getGenericParameter(2)),))
 
 ######## Native Sacred Grounds Event ###########
 
@@ -12236,7 +12749,7 @@ def _nsgMaintainLockedPlot(player):
 			nativePlayer.AI_changeAttitudeExtra(player.getID(), -4)
 			_nsgRemove(player, _nsgReturnedKey())
 
-			CyInterface().addMessage(
+			CyGame().addMessage(
 				player.getID(),
 				True,
 				20,
@@ -12244,9 +12757,9 @@ def _nsgMaintainLockedPlot(player):
 					"TXT_KEY_EVENT_NATIVE_SACRED_GROUNDS_RELATIONS_WORSEN",
 					(nativeCity.getNameKey(),)
 				),
-				None,
+				"",
 				InterfaceMessageTypes.MESSAGE_TYPE_MINOR_EVENT,
-				None,
+				"",
 				ColorTypes(7),
 				-1,
 				-1,
@@ -12388,10 +12901,12 @@ def _getInitialNativeTradeValidatedData(kTriggeredData, iRequiredTradeGoods):
 def canTriggerInitialNativeTrade(argsList):
 	kTriggeredData = argsList[0]
 
-	eEvent1 = gc.getInfoTypeForString("EVENT_INITIAL_TRADE_WITH_NATIVES_1")
-	event1 = gc.getEventInfo(eEvent1)
+	# The event only fires when the city holds the amount of the most expensive option (the third one), so that all
+	# options can be chosen (it used to fire with the amount of the first option, with the third one unavailable)
+	eEvent3 = gc.getInfoTypeForString("EVENT_INITIAL_TRADE_WITH_NATIVES_3")
+	event3 = gc.getEventInfo(eEvent3)
 
-	iRequiredTradeGoods = _getInitialNativeTradeScaledAmount(-event1.getGenericParameter(1))
+	iRequiredTradeGoods = _getInitialNativeTradeScaledAmount(-event3.getGenericParameter(1))
 
 	if _getInitialNativeTradeValidatedData(kTriggeredData, iRequiredTradeGoods) is None:
 		return False
@@ -12560,7 +13075,7 @@ def CanDoEuropeTrade(argsList, iYieldID, iQuantity):
 	# here we check Handicap Setting for AI only to avoid confusing number in texts when Difficulty changes
 	Handicap = gc.getHandicapInfo(CyGame().getHandicapType())
 	#for AI
-	if not player.isHuman():
+	if not isHumanSide(player):
 		quantity = quantity * Handicap.getAITrainPercent()/100
 
 	# now we check if enough of the Yield has been traded with Europe using function argument iYieldID
@@ -12597,9 +13112,10 @@ def _getTradeQuestStandings(iYield, eLocation):
 	standings.sort(key=lambda item: (-item[0], item[1]))
 	return standings
 
-def _appendTradeQuestStandings(szHelp, iYield, eLocation, eActivePlayer):
+def _appendTradeQuestStandings(szHelp, iYield, eLocation, eActivePlayer, aiRunFor = ()):
 	# Live race standings for first-to-ship-X quests. Sold totals for cargo exports;
 	# bought totals for trade/luxury goods imported from that market.
+	# aiRunFor (user 2026-12-22, the quests of other players): the players for whom the race runs, their names are yellow
 	standings = _getTradeQuestStandings(iYield, eLocation)
 	if len(standings) == 0:
 		return szHelp
@@ -12614,10 +13130,14 @@ def _appendTradeQuestStandings(szHelp, iYield, eLocation, eActivePlayer):
 			szHelp += localText.getText("TXT_KEY_EVENT_TRADE_QUEST_STANDINGS_YOU_LEAD", (iAmount,))
 		elif bYou:
 			szHelp += localText.getText("TXT_KEY_EVENT_TRADE_QUEST_STANDINGS_YOU", (iAmount,))
-		elif bLead:
-			szHelp += localText.getText("TXT_KEY_EVENT_TRADE_QUEST_STANDINGS_LEAD", (loopPlayer.getCivilizationShortDescription(0), iAmount))
 		else:
-			szHelp += localText.getText("TXT_KEY_EVENT_TRADE_QUEST_STANDINGS_LINE", (loopPlayer.getCivilizationShortDescription(0), iAmount))
+			szName = loopPlayer.getCivilizationShortDescription(0)
+			if iPlayer in aiRunFor:
+				szName = u"<color=255,255,0,255>" + szName + u"</color>"
+			if bLead:
+				szHelp += localText.getText("TXT_KEY_EVENT_TRADE_QUEST_STANDINGS_LEAD", (szName, iAmount))
+			else:
+				szHelp += localText.getText("TXT_KEY_EVENT_TRADE_QUEST_STANDINGS_LINE", (szName, iAmount))
 	return szHelp
 
 def _getTradeQuestLeader(iYield, eLocation):
@@ -12720,12 +13240,76 @@ def _writeTradeQuestLeaderStore(player, leaders):
 	iEnd = iEnd + len(TRADE_QUEST_LEADER_SUFFIX)
 	player.setScriptData(szData[:iStart] + szNew + szData[iEnd:])
 
+def getRaceQuestLines(iPlayer):
+	# (user 2026-12-21) the lines of the quest list (message panel) for the trade races that someone else began: the game makes the quest of a race only for the
+	# player whose own sales reached the start amount ("race is on" is a message for all), so the others did not see the race in the quest list. A race is
+	# running as long as some player has sold (bought, for trade and luxury goods) the start amount (for an AI player scaled by the handicap, as the trigger does)
+	# and nobody the amount of the end (DONE_1). The standings are the totals of all players, the AI ones too (CvPlayer::changeYieldTradedCounters).
+	# Line: id, start turn, turn of the last change, text (lines separated by the character 0x1f), popup (for whom the race runs), kind 3 (a race of other players, not his own quest); lines are joined by a new line
+	szResult = u""
+	try:
+		player = gc.getPlayer(iPlayer)
+		if player is None or player.isNone() or not player.isPlayable() or player.isNative() or player.isEurope():
+			return szResult
+		Speed = gc.getGameSpeedInfo(CyGame().getGameSpeedType())
+		Handicap = gc.getHandicapInfo(CyGame().getHandicapType())
+		iTurn = CyGame().getGameTurn()
+		for iEvent, szType, eLocation, iYield, szLocationKey in _getTradeQuestStartInfos():
+			if player.getEventOccured(iEvent) is not None:
+				continue # (his own quest is in the list already)
+			event = gc.getEventInfo(iEvent)
+			iDone = gc.getInfoTypeForString(szType[:-6] + "_DONE_1")
+			if iDone < 0:
+				continue
+			iStartAmount = event.getGenericParameter(1) * Speed.getStoragePercent() / 100
+			iDoneAmount = event.getGenericParameter(3) * Speed.getStoragePercent() / 100 # (the target of the race, as the help text of the start quest names it)
+			standings = _getTradeQuestStandings(iYield, eLocation)
+			bRunning = False
+			bOver = False
+			aszRunFor = [] # the players for whom the quest runs (they reached the start amount): their names in yellow
+			aiRunFor = []
+			for iAmount, iLoop, loopPlayer in standings:
+				iScale = 100
+				if not isHumanSide(loopPlayer):
+					iScale = Handicap.getAITrainPercent()
+				if iAmount >= iStartAmount * iScale / 100:
+					bRunning = True
+					aszRunFor.append(u"<color=255,255,0,255>" + loopPlayer.getCivilizationShortDescription(0) + u"</color>")
+					aiRunFor.append(iLoop)
+				if iAmount >= iDoneAmount * iScale / 100:
+					bOver = True
+			if bOver or not bRunning:
+				continue
+			szLines = localText.getText(str(event.getDescription()), ()) # (the translator takes a byte string, not unicode)
+			szHelp = ""
+			if iStartAmount > 0:
+				if szType.find("EVENT_EUROPE_") == 0:
+					szKey = "TXT_KEY_EVENT_EUROPE_TRADE_YIELD_AND_TARGET_AMOUNT_HELP"
+				elif szType.find("EVENT_AFRICA_") == 0:
+					szKey = "TXT_KEY_EVENT_AFRICA_TRADE_YIELD_AND_TARGET_AMOUNT_HELP"
+				else:
+					szKey = "TXT_KEY_EVENT_PORTROYAL_TRADE_YIELD_AND_TARGET_AMOUNT_HELP"
+				if iYield == gc.getInfoTypeForString("YIELD_TRADE_GOODS") or iYield == gc.getInfoTypeForString("YIELD_LUXURY_GOODS"):
+					szKey = szKey + "_BUY"
+				szHelp += "\n" + localText.getText(szKey, (iDoneAmount, gc.getYieldInfo(iYield).getChar()))
+			szHelp = _appendTradeQuestStandings(szHelp, iYield, eLocation, iPlayer, aiRunFor)
+			szLines = (szLines + szHelp).replace("\r", "").replace("\t", " ").replace("\n", u"\x1f")
+			if szResult != u"":
+				szResult += u"\n"
+			# (user 2026-12-22) the help window of the line: for whom the quest runs (it is not his own)
+			szTip = localText.getText("TXT_KEY_WTP_QUEST_OTHERS_TIP", (u", ".join(aszRunFor),)).replace("\r", "").replace("\t", " ").replace("\n", u"\x1f")
+			szResult += u"%d\t%d\t%d\t%s\t%s\t3" % (100000 + iEvent, iTurn, iTurn, szLines, szTip)
+	except:
+		import traceback
+		traceback.print_exc()
+	return szResult
+
 def checkTradeQuestLeadershipChanges(iPlayer):
 	# Event-log ping when someone takes the lead on a first-to-ship quest the human already has.
 	player = gc.getPlayer(iPlayer)
 	if player is None or player.isNone():
 		return
-	if not player.isHuman():
+	if not isHumanSide(player):
 		return
 	if not player.isAlive():
 		return
@@ -12781,7 +13365,7 @@ def checkTradeQuestLeadershipChanges(iPlayer):
 			else:
 				iColor = gc.getInfoTypeForString("COLOR_YELLOW")
 
-		CyInterface().addMessage(
+		CyGame().addMessage(
 			iPlayer,
 			True,
 			gc.getEVENT_MESSAGE_TIME(),
@@ -12832,7 +13416,7 @@ def getHelpQuestStartEuropeTradeYieldAndAmount(argsList):
 	# here we check Handicap Setting for AI only to avoid confusing number in texts
 	Handicap = gc.getHandicapInfo(CyGame().getHandicapType())
 	#for AI
-	if not player.isHuman():
+	if not isHumanSide(player):
 		quantity = quantity * Handicap.getAITrainPercent()/100
 
 	# Now we construct the Help Text
@@ -15560,7 +16144,7 @@ def CanDoAfricaTrade(argsList, iYieldID, iQuantity):
 	# here we check Handicap Setting for AI only to avoid confusing number in texts when Difficulty changes
 	Handicap = gc.getHandicapInfo(CyGame().getHandicapType())
 	#for AI
-	if not player.isHuman():
+	if not isHumanSide(player):
 		quantity = quantity * Handicap.getAITrainPercent()/100
 
 	# now we check if enough of the Yield has been traded with Africa using function argument iYieldID
@@ -15591,7 +16175,7 @@ def getHelpQuestStartAfricaTradeYieldAndAmount(argsList):
 	# here we check Handicap Setting for AI only to avoid confusing number in texts
 	Handicap = gc.getHandicapInfo(CyGame().getHandicapType())
 	#for AI
-	if not player.isHuman():
+	if not isHumanSide(player):
 		quantity = quantity * Handicap.getAITrainPercent()/100
 
 	# Now we construct the Help Text
@@ -15716,7 +16300,7 @@ def CanDoPortRoyalTrade(argsList, iYieldID, iQuantity):
 	# here we check Handicap Setting for AI only to avoid confusing number in texts when Difficulty changes
 	Handicap = gc.getHandicapInfo(CyGame().getHandicapType())
 	#for AI
-	if not player.isHuman():
+	if not isHumanSide(player):
 		quantity = quantity * Handicap.getAITrainPercent()/100
 
 	# now we check if enough of the Yield has been traded with Port Royal using function argument iYieldID
@@ -15747,7 +16331,7 @@ def getHelpQuestStartPortRoyalTradeYieldAndAmount(argsList):
 	# here we check Handicap Setting for AI only to avoid confusing number in texts
 	Handicap = gc.getHandicapInfo(CyGame().getHandicapType())
 	#for AI
-	if not player.isHuman():
+	if not isHumanSide(player):
 		quantity = quantity * Handicap.getAITrainPercent()/100
 
 	# Now we construct the Help Text
@@ -18628,7 +19212,7 @@ def _applyDirectSuccessfulCriminalRaid(city):
 	if bestType == "gold" and bestLoot > 0:
 		player.changeGold(-bestLoot)
 
-		CyInterface().addMessage(
+		CyGame().addMessage(
 			player.getID(),
 			True,
 			gc.getEVENT_MESSAGE_TIME(),
@@ -18638,7 +19222,7 @@ def _applyDirectSuccessfulCriminalRaid(city):
 			),
 			"AS2D_CITYRAID",
 			InterfaceMessageTypes.MESSAGE_TYPE_MINOR_EVENT,
-			None,
+			"",
 			gc.getInfoTypeForString("COLOR_RED"),
 			pCityPlot.getX(),
 			pCityPlot.getY(),
@@ -18652,7 +19236,7 @@ def _applyDirectSuccessfulCriminalRaid(city):
 
 		sYieldName = gc.getYieldInfo(bestYield).getDescription()
 
-		CyInterface().addMessage(
+		CyGame().addMessage(
 			player.getID(),
 			True,
 			gc.getEVENT_MESSAGE_TIME(),
@@ -18675,7 +19259,7 @@ def _applyDirectSuccessfulCriminalRaid(city):
 		)
 		return True
 
-	CyInterface().addMessage(
+	CyGame().addMessage(
 		player.getID(),
 		True,
 		gc.getEVENT_MESSAGE_TIME(),
@@ -18685,7 +19269,7 @@ def _applyDirectSuccessfulCriminalRaid(city):
 		),
 		"AS2D_CITYRAID",
 		InterfaceMessageTypes.MESSAGE_TYPE_MINOR_EVENT,
-		None,
+		"",
 		gc.getInfoTypeForString("COLOR_RED"),
 		pCityPlot.getX(),
 		pCityPlot.getY(),
@@ -18718,7 +19302,7 @@ def applyCriminalsBlackmailCityRefuse(argsList):
 
 		# 50%: city successfully defended
 		if iRoll < 50:
-			CyInterface().addMessage(
+			CyGame().addMessage(
 				player.getID(),
 				True,
 				gc.getEVENT_MESSAGE_TIME(),
@@ -18728,7 +19312,7 @@ def applyCriminalsBlackmailCityRefuse(argsList):
 				),
 				"AS2D_GOODNEWS",
 				InterfaceMessageTypes.MESSAGE_TYPE_MINOR_EVENT,
-				None,
+				"",
 				gc.getInfoTypeForString("COLOR_GREEN"),
 				city.getX(),
 				city.getY(),
@@ -18738,7 +19322,7 @@ def applyCriminalsBlackmailCityRefuse(argsList):
 			return True
 
 		# 50%: defenders fail to prevent the raid
-		CyInterface().addMessage(
+		CyGame().addMessage(
 			player.getID(),
 			True,
 			gc.getEVENT_MESSAGE_TIME(),
@@ -18748,7 +19332,7 @@ def applyCriminalsBlackmailCityRefuse(argsList):
 			),
 			"AS2D_CITYRAID",
 			InterfaceMessageTypes.MESSAGE_TYPE_MINOR_EVENT,
-			None,
+			"",
 			gc.getInfoTypeForString("COLOR_RED"),
 			city.getX(),
 			city.getY(),
@@ -18992,14 +19576,14 @@ def _sendFerryStationRobbersMessage(ePlayer, szTextKey, plot, iColor):
 	if plot is None or plot.isNone():
 		return
 
-	CyInterface().addMessage(
+	CyGame().addMessage(
 		ePlayer,
 		True,
 		gc.getEVENT_MESSAGE_TIME(),
 		localText.getText(szTextKey, ()),
-		None,
+		"",
 		0,
-		None,
+		"",
 		ColorTypes(iColor),
 		plot.getX(),
 		plot.getY(),
@@ -19990,6 +20574,11 @@ def applyHighwaymanAttackBribe(argsList):
 
 def getHelpHighwaymanAttack(argsList):
 	return localText.getText("TXT_KEY_EVENT_HIGHWAYMAN_ATTACK_HELP", ())
+
+# the bribe is the gold of the event (iGold of EVENT_HIGHWAYMAN_ATTACK_2, negative there)
+def getHelpHighwaymanAttackBribe(argsList):
+	event = gc.getEventInfo(argsList[1])
+	return localText.getText("TXT_KEY_EVENT_HIGHWAYMAN_ATTACK_BRIBE_HELP", (-event.getGold(),))
 
 ######## Land Transport Attack ###########
 
@@ -23290,6 +23879,7 @@ def canTriggerMonasteryTradingFood(argsList):
 ECCENTRIC_ARCHITECT_COOLDOWN_TURNS = 40
 ECCENTRIC_ARCHITECT_COOLDOWN_PREFIX = "[[WTP_ECCENTRIC_ARCHITECT_READY_TURN="
 ECCENTRIC_ARCHITECT_COOLDOWN_SUFFIX = "]]"
+ECCENTRIC_ARCHITECT_AFTER_GOVERNOR_TURNS = 10
 
 
 def _getEccentricArchitectCooldown(player):
@@ -23367,7 +23957,25 @@ def canTriggerEccentricArchitect(argsList):
 	if CyGame().getGameTurn() < _getEccentricArchitectCooldown(player):
 		return False
 
+	# WTP (user 2026-11-23): both events need the same gold and came at the same time, so only one could be taken:
+	# the architect comes only after the governor event, at the earliest ECCENTRIC_ARCHITECT_AFTER_GOVERNOR_TURNS later
+	iGovernorTurn = _getGovernorEventTurn(player)
+	if iGovernorTurn < 0 or CyGame().getGameTurn() < iGovernorTurn + ECCENTRIC_ARCHITECT_AFTER_GOVERNOR_TURNS:
+		return False
+
 	return True
+
+# WTP: turn in which the player got the governor event (either answer), -1 if not yet
+def _getGovernorEventTurn(player):
+	iTurn = -1
+	for szEvent in ("EVENT_GOVERNOR_1", "EVENT_GOVERNOR_2"):
+		eEvent = gc.getInfoTypeForString(szEvent)
+		if eEvent < 0:
+			continue
+		kData = player.getEventOccured(eEvent)
+		if kData is not None and kData.iTurn > iTurn:
+			iTurn = kData.iTurn
+	return iTurn
 
 def _startEccentricArchitectCooldown(player):
 	if player.isNone():
@@ -26728,14 +27336,14 @@ def _sendNativeRefugeesMessage(receivingCity):
 		if not player.isHuman():
 			continue
 
-		CyInterface().addMessage(
+		CyGame().addMessage(
 			iPlayer,
 			False,
 			gc.getEVENT_MESSAGE_TIME(),
 			szMessage,
 			"AS2D_ANCESTORSCALL",
 			InterfaceMessageTypes.MESSAGE_TYPE_INFO,
-			None,
+			"",
 			ColorTypes(-1),
 			receivingCity.getX(),
 			receivingCity.getY(),
@@ -26860,14 +27468,14 @@ def _sendAncestorsCallMessage(city):
 		if not player.isHuman():
 			continue
 
-		CyInterface().addMessage(
+		CyGame().addMessage(
 			iPlayer,
 			False,
 			gc.getEVENT_MESSAGE_TIME(),
 			szMessage,
 			"AS2D_ANCESTORSCALL",
 			InterfaceMessageTypes.MESSAGE_TYPE_INFO,
-			None,
+			"",
 			ColorTypes(-1),
 			city.getX(),
 			city.getY(),

@@ -807,6 +807,139 @@ bool PUF_isMissionAIType(CvUnit const* pUnit, int iMissionAI, int iDummy)
 	return (pUnit->AI().AI_getGroup()->AI_getMissionAIType_() == eMissionAI);
 }
 
+// WTP: can kEnemy attack kTarget in its next turn? A search over the plots around kTarget (iRange plots in each direction) with the real
+// movement costs (terrain, roads, rivers) and the full moves of the unit: it can attack when it reaches a plot next to kTarget with moves
+// left. A colony of eTeam cannot be passed (it would have to be taken first), a land unit stays on land, a ship on water.
+static bool wtpEnemyReaches(const CvUnit& kEnemy, const CvPlot& kTarget, TeamTypes eTeam, int iRange)
+{
+	const int iSide = 2 * iRange + 1;
+	const int iNodes = iSide * iSide;
+	std::vector<int> aiCost(iNodes, MAX_INT);
+	std::vector<bool> abDone(iNodes, false);
+	const int iTX = kTarget.getX_INLINE();
+	const int iTY = kTarget.getY_INLINE();
+	const CvPlot* const pStart = kEnemy.plot();
+	// (the offset of the start from the target, the map may wrap)
+	int iStart = -1;
+	for (int iDX = -iRange; iDX <= iRange && iStart < 0; ++iDX)
+	{
+		for (int iDY = -iRange; iDY <= iRange; ++iDY)
+		{
+			if (plotXY(iTX, iTY, iDX, iDY) == pStart)
+			{
+				iStart = (iDX + iRange) * iSide + (iDY + iRange);
+				break;
+			}
+		}
+	}
+	if (iStart < 0)
+	{
+		return false;
+	}
+	const int iMoves = kEnemy.maxMoves();
+	const bool bLand = kEnemy.getDomainType() == DOMAIN_LAND;
+	aiCost[iStart] = 0;
+	for (;;)
+	{
+		int iCur = -1;
+		for (int i = 0; i < iNodes; ++i)
+		{
+			if (!abDone[i] && aiCost[i] < MAX_INT && (iCur < 0 || aiCost[i] < aiCost[iCur]))
+			{
+				iCur = i;
+			}
+		}
+		if (iCur < 0 || aiCost[iCur] >= iMoves)
+		{
+			return false; // (no plot left from which it can still move or attack)
+		}
+		abDone[iCur] = true;
+		const int iCX = iCur / iSide - iRange;
+		const int iCY = iCur % iSide - iRange;
+		const CvPlot* const pCur = plotXY(iTX, iTY, iCX, iCY);
+		for (int iNX = iCX - 1; iNX <= iCX + 1; ++iNX)
+		{
+			for (int iNY = iCY - 1; iNY <= iCY + 1; ++iNY)
+			{
+				if ((iNX == iCX && iNY == iCY) || iNX < -iRange || iNX > iRange || iNY < -iRange || iNY > iRange)
+				{
+					continue;
+				}
+				if (iNX == 0 && iNY == 0)
+				{
+					return true; // next to the target with moves left: it can attack
+				}
+				const int iNext = (iNX + iRange) * iSide + (iNY + iRange);
+				if (abDone[iNext])
+				{
+					continue;
+				}
+				const CvPlot* const pNext = plotXY(iTX, iTY, iNX, iNY);
+				if (pNext == NULL || pCur == NULL || pNext->isImpassable() || (bLand ? pNext->isWater() : !pNext->isWater()))
+				{
+					continue;
+				}
+				const CvCity* const pCity = pNext->getPlotCity();
+				if (pCity != NULL && pCity->getTeam() == eTeam)
+				{
+					continue; // our colony stands in its way
+				}
+				const int iCost = aiCost[iCur] + std::max(1, pNext->movementCost(&kEnemy, pCur, true));
+				if (iCost < aiCost[iNext])
+				{
+					aiCost[iNext] = iCost;
+				}
+			}
+		}
+	}
+}
+
+// WTP: whether an enemy unit of eDomain that can attack is able to attack kTarget next turn (wtpEnemyReaches); a colony of eTeam on kTarget is
+// always safe. Enemy: at war with eTeam, or a ship of hidden nationality (privateer). bCivilian: hostile natives and other barbarians do not
+// count (too weak for an escort to matter, as AI_getPlotDanger with bCivilian). Animals never count.
+bool wtpEnemyThreatensPlot(const CvPlot& kTarget, TeamTypes eTeam, DomainTypes eDomain, int iSearchRange, bool bCivilian)
+{
+	const CvCity* const pHere = kTarget.getPlotCity();
+	if (pHere != NULL && pHere->getTeam() == eTeam)
+	{
+		return false;
+	}
+	for (int iDX = -iSearchRange; iDX <= iSearchRange; ++iDX)
+	{
+		for (int iDY = -iSearchRange; iDY <= iSearchRange; ++iDY)
+		{
+			const CvPlot* const pLoopPlot = plotXY(kTarget.getX_INLINE(), kTarget.getY_INLINE(), iDX, iDY);
+			if (pLoopPlot == NULL || (iDX == 0 && iDY == 0))
+			{
+				continue;
+			}
+			CLLNode<IDInfo>* pUnitNode = pLoopPlot->headUnitNode();
+			while (pUnitNode != NULL)
+			{
+				const CvUnit* const pLoopUnit = pLoopPlot->getUnitNodeLoop(pUnitNode);
+				if (pLoopUnit == NULL || pLoopUnit->getDomainType() != eDomain || pLoopUnit->isCargo() || pLoopUnit->getTeam() == eTeam
+					|| !pLoopUnit->canAttack() || pLoopUnit->getUnitInfo().isAnimal() || pLoopUnit->isInvisible(eTeam, false))
+				{
+					continue;
+				}
+				if (!atWar(pLoopUnit->getTeam(), eTeam) && !pLoopUnit->getUnitInfo().isHiddenNationality())
+				{
+					continue;
+				}
+				if (bCivilian && (pLoopUnit->isBarbarian() || GET_TEAM(pLoopUnit->getTeam()).isBarbarian()))
+				{
+					continue;
+				}
+				if (wtpEnemyReaches(*pLoopUnit, kTarget, eTeam, iSearchRange))
+				{
+					return true;
+				}
+			}
+		}
+	}
+	return false;
+}
+
 namespace
 {
 	// Returns true if no enemy was found near the kGroup's potential target plot x,y. False otherwise
@@ -822,6 +955,15 @@ namespace
 		{
 			CvPlot* const pPlot = GC.getMap().plotINLINE(x, y);
 
+			// WTP (user 2026-12-07): a colony of the own team is the safest plot a unit can reach: the defenders protect it there, so it
+			// counts as safe as destination and on the way, whatever enemies stand near it (before, an automated transport waited outside
+			// a colony with an enemy nearby instead of going into it)
+			const CvCity* const pCity = (pPlot != NULL) ? pPlot->getPlotCity() : NULL;
+			if (pCity != NULL && pCity->getTeam() == kGroup.getTeam())
+			{
+				return true;
+			}
+
 			if (kGroup.getDomainType() == DOMAIN_SEA)
 			{
 				if (kPlayer.AI_getWaterDanger(pPlot, -1, true, true, false) > 0)
@@ -830,8 +972,10 @@ namespace
 
 			if (kGroup.getDomainType() == DOMAIN_LAND)
 			{
-				// WTP: only hostile tribes and colonies count: animals and hostile natives are too weak
-				if (kPlayer.AI_getPlotDanger(pPlot, 2, false, false, true) > 0)
+				// WTP: only hostile tribes and colonies count: animals and hostile natives are too weak. An enemy counts only if it can
+				// attack the plot next turn with its moves (terrain, roads; up to 4 plots away), and a colony of ours in between stops it
+				// (wtpEnemyThreatensPlot; before: any enemy within 2 plots, enemy borders next to the plot too)
+				if (kPlayer.AI_getPlotDanger(pPlot, 4, false, false, true) > 0 && wtpEnemyThreatensPlot(*pPlot, kGroup.getTeam(), DOMAIN_LAND, 4, true))
 					return false;
 			}
 		}
@@ -895,7 +1039,8 @@ int pathDestValid(int iToX, int iToY, const void* pointer, FAStar* finder)
 	if (bAIControl)
 	{	/*  BETTER_BTS_AI_MOD, Efficiency, 11/04/09, jdog5000: START
 		switch order as AI_getAnyPlotDanger is more expensive */
-		if (pSelectionGroup->getDomainType() == DOMAIN_LAND)
+		// WTP: MOVE_ANY_AREA: the way starts on another landmass (transport to a plot: on foot from the landing plot)
+		if (pSelectionGroup->getDomainType() == DOMAIN_LAND && !(iFlags & MOVE_ANY_AREA))
 		{
 			CvArea const& kGroupArea = *pSelectionGroup->area();
 			if (!kToPlot.isArea(kGroupArea) &&
@@ -2286,6 +2431,16 @@ void postLoadGameFixes()
 		kPlayer.postLoadFixes();
 	}
 
+	// WTP: one-time migration for the per-colony tax change (see CvPlayer::migrateLegacySharedKingTaxState; StaticShielding/Mod, commit b4daa44)
+	for (PlayerTypes eKing = FIRST_PLAYER; eKing < NUM_PLAYER_TYPES; ++eKing)
+	{
+		CvPlayer& kKing = GET_PLAYER(eKing);
+		if (kKing.isAlive() && kKing.isEurope())
+		{
+			kKing.migrateLegacySharedKingTaxState();
+		}
+	}
+
 #ifdef _DEBUG
 	//jburet, pointer sanity check
 	for (PlayerTypes ePlayer = FIRST_PLAYER; ePlayer < NUM_PLAYER_TYPES; ++ePlayer)
@@ -2300,7 +2455,8 @@ void postLoadGameFixes()
 			CvPlayer* kColony = &kPlayer;
 			FAssertMsg(kKing != NULL, "Pointer to Parent Player not initialized");
 			FAssertMsg(kKing->getID() == kColony->getParent(), "Pointer to Parent Player doesn't point on the right player");
-			FAssertMsg(kKing->getColony() == kColony->getID(), "Pointer to Parent Player doesn't point on the right player");
+			// WTP: kKing->getColony() == kColony->getID() does NOT hold when two colonies of the same civ share one king - the singular colony
+			// back-pointer can only register one of them. The king's registered colony must still point back (checked below).
 		}
 
 		if (kPlayer.getColony() != NO_PLAYER)
@@ -2397,4 +2553,226 @@ bool generatePathForHypotheticalUnit(const CvPlot* pFrom, const CvPlot* pTo, Pla
 	return bResult;
 	FAssert(iPower == kPlayer.getPower());
 	FAssert(iAssets == kPlayer.getAssets());
+}
+
+// WTP: the scope of the ledger (see CvGameCoreUtils.h, CvPlayer::noteLedger)
+static int s_aiLedgerScope[4] = { WTP_LEDGER_OTHER, -1, -1, -1 };
+static bool s_bLedgerScopeSet = false;
+
+WtpLedgerScope::WtpLedgerScope(int iKind, int iCity, int iYield, int iPartner)
+{
+	for (int i = 0; i < 4; ++i)
+	{
+		m_aiSaved[i] = s_aiLedgerScope[i];
+	}
+	m_bSavedSet = s_bLedgerScopeSet;
+	s_aiLedgerScope[0] = iKind;
+	s_aiLedgerScope[1] = iCity;
+	s_aiLedgerScope[2] = iYield;
+	s_aiLedgerScope[3] = iPartner;
+	s_bLedgerScopeSet = true;
+}
+
+WtpLedgerScope::~WtpLedgerScope()
+{
+	for (int i = 0; i < 4; ++i)
+	{
+		s_aiLedgerScope[i] = m_aiSaved[i];
+	}
+	s_bLedgerScopeSet = m_bSavedSet;
+}
+
+void WtpLedgerScope::get(int& iKind, int& iCity, int& iYield, int& iPartner)
+{
+	iKind = s_aiLedgerScope[0];
+	iCity = s_aiLedgerScope[1];
+	iYield = s_aiLedgerScope[2];
+	iPartner = s_aiLedgerScope[3];
+}
+
+bool WtpLedgerScope::isSet()
+{
+	return s_bLedgerScopeSet;
+}
+
+// WTP: the counters of the statistics windows with a view of the last turns and a history (see CvGameCoreUtils.h)
+int wtpStatsRecentStartTurn()
+{
+	return std::max(0, (GC.getGameINLINE().getGameTurn() / WTP_STATS_RECENT_BLOCK - 1) * WTP_STATS_RECENT_BLOCK);
+}
+
+int wtpStatsRecentStep(int& iBlock)
+{
+	const int iNewBlock = GC.getGameINLINE().getGameTurn() / WTP_STATS_RECENT_BLOCK;
+	if (iBlock == iNewBlock)
+	{
+		return 0;
+	}
+	const int iStep = (iBlock >= 0 && iBlock == iNewBlock - 1) ? 1 : 2;
+	iBlock = iNewBlock;
+	return iStep;
+}
+
+void wtpStatsRecentApply(int iStep, const std::vector<int>& aiNow, std::vector<int>& aiCur, std::vector<int>& aiPrev)
+{
+	if (iStep == 1)
+	{
+		aiPrev = aiCur;
+	}
+	else if (iStep == 2)
+	{
+		aiPrev = aiNow;
+	}
+	if (iStep != 0)
+	{
+		aiCur = aiNow;
+	}
+}
+
+void wtpStatsRollHistory(const std::vector<int>& aiNow, std::vector<int>& aiBase, std::vector<int>& aiHistory, int& iBlock, int iValues)
+{
+	const int iNewBlock = GC.getGameINLINE().getGameTurn() / WTP_STATS_HISTORY_BLOCK;
+	if (iBlock == iNewBlock)
+	{
+		return;
+	}
+	if (iBlock >= 0 && iBlock < iNewBlock)
+	{
+		// the block that just ended, then empty blocks for the ones in which the counters were not looked at
+		for (int i = 0; i < iValues; ++i)
+		{
+			aiHistory.push_back((i < (int)aiNow.size() ? aiNow[i] : 0) - (i < (int)aiBase.size() ? aiBase[i] : 0));
+		}
+		for (int iGap = std::min(iNewBlock - iBlock - 1, (int)WTP_STATS_HISTORY_BLOCKS); iGap > 0; --iGap)
+		{
+			aiHistory.insert(aiHistory.end(), iValues, 0);
+		}
+		if ((int)aiHistory.size() > WTP_STATS_HISTORY_BLOCKS * iValues)
+		{
+			aiHistory.erase(aiHistory.begin(), aiHistory.end() - WTP_STATS_HISTORY_BLOCKS * iValues);
+		}
+	}
+	aiBase = aiNow;
+	iBlock = iNewBlock;
+}
+
+void wtpGrowthRecord(std::vector<int>& aiIds, std::vector<int>& aiRows, int& iLastTurn, int iTurn, const std::vector<int>& aiFixed, int iGroups, const std::vector<int>& aiYieldGroups, int iKeys)
+{
+	const int iKeyCount = (iKeys < 0) ? (int)NUM_YIELD_TYPES : iKeys;
+	if (iLastTurn >= iTurn || iGroups < 1 || (int)aiYieldGroups.size() < iGroups * iKeyCount)
+	{
+		return;
+	}
+	const int iFixed = (int)aiFixed.size();
+	// goods that have a value now and are not in the list yet: added at the end, the older rows get zeros for them
+	for (int iYield = 0; iYield < iKeyCount; ++iYield)
+	{
+		bool bAny = false;
+		for (int iGroup = 0; iGroup < iGroups && !bAny; ++iGroup)
+		{
+			bAny = (aiYieldGroups[iGroup * iKeyCount + iYield] != 0);
+		}
+		if (!bAny || std::find(aiIds.begin(), aiIds.end(), iYield) != aiIds.end())
+		{
+			continue;
+		}
+		const int iOldWidth = iFixed + iGroups * (int)aiIds.size();
+		const int iRowCount = (iOldWidth > 0) ? (int)aiRows.size() / iOldWidth : 0;
+		std::vector<int> aiWide;
+		aiWide.reserve(iRowCount * (iOldWidth + iGroups));
+		for (int iRow = 0; iRow < iRowCount; ++iRow)
+		{
+			aiWide.insert(aiWide.end(), aiRows.begin() + iRow * iOldWidth, aiRows.begin() + (iRow + 1) * iOldWidth);
+			aiWide.insert(aiWide.end(), iGroups, 0);
+		}
+		aiRows.swap(aiWide);
+		aiIds.push_back(iYield);
+	}
+	const int iWidth = iFixed + iGroups * (int)aiIds.size();
+	if (iLastTurn >= 0)
+	{
+		for (int iGap = std::min(iTurn - iLastTurn - 1, (int)WTP_STATS_HISTORY_BLOCKS); iGap > 0; --iGap)
+		{
+			aiRows.insert(aiRows.end(), iWidth, 0);
+		}
+	}
+	aiRows.insert(aiRows.end(), aiFixed.begin(), aiFixed.end());
+	for (size_t i = 0; i < aiIds.size(); ++i)
+	{
+		for (int iGroup = 0; iGroup < iGroups; ++iGroup)
+		{
+			aiRows.push_back(aiYieldGroups[iGroup * iKeyCount + aiIds[i]]);
+		}
+	}
+	if ((int)aiRows.size() > WTP_STATS_HISTORY_BLOCKS * iWidth)
+	{
+		aiRows.erase(aiRows.begin(), aiRows.end() - WTP_STATS_HISTORY_BLOCKS * iWidth);
+	}
+	iLastTurn = iTurn;
+}
+
+CvWString wtpGrowthText(const std::vector<int>& aiIds, const std::vector<int>& aiRows, int iLastTurn, int iFixed, int iGroups)
+{
+	CvWString szText;
+	const int iWidth = iFixed + iGroups * (int)aiIds.size();
+	if (iLastTurn < 0 || iWidth <= 0)
+	{
+		return szText;
+	}
+	szText += L"Y";
+	for (size_t i = 0; i < aiIds.size(); ++i)
+	{
+		szText += CvWString::format(L"\t%d", aiIds[i]);
+	}
+	szText += L"\n";
+	const int iRows = (int)aiRows.size() / iWidth;
+	for (int iRow = 0; iRow < iRows; ++iRow)
+	{
+		szText += CvWString::format(L"%d", iLastTurn - iRows + 1 + iRow);
+		for (int i = 0; i < iWidth; ++i)
+		{
+			szText += CvWString::format(L"\t%d", aiRows[iRow * iWidth + i]);
+		}
+		szText += L"\n";
+	}
+	return szText;
+}
+
+void wtpStatsConvertOldHistory(std::vector<int>& aiHistory, int& iBlock, int iValues, bool bSums)
+{
+	const int iOld = WTP_STATS_OLD_HISTORY_BLOCK;
+	const int iEntries = (iValues > 0) ? (int)aiHistory.size() / iValues : 0;
+	std::vector<int> aiNew;
+	aiNew.reserve(iEntries * iOld * iValues);
+	for (int iEntry = 0; iEntry < iEntries; ++iEntry)
+	{
+		for (int iTurn = 0; iTurn < iOld; ++iTurn)
+		{
+			for (int i = 0; i < iValues; ++i)
+			{
+				const int iValue = aiHistory[iEntry * iValues + i];
+				if (!bSums)
+				{
+					aiNew.push_back(iValue);
+				}
+				else if (iTurn < iOld - 1)
+				{
+					aiNew.push_back(iValue / iOld);
+				}
+				else
+				{
+					aiNew.push_back(iValue - (iValue / iOld) * (iOld - 1));
+				}
+			}
+		}
+	}
+	if ((int)aiNew.size() > WTP_STATS_HISTORY_BLOCKS * iValues)
+	{
+		aiNew.erase(aiNew.begin(), aiNew.end() - WTP_STATS_HISTORY_BLOCKS * iValues);
+	}
+	aiHistory = aiNew;
+	if (iBlock >= 0)
+	{
+		iBlock *= iOld;
+	}
 }

@@ -234,6 +234,11 @@ void CySelectionGroup::setActivityType(int /*ActivityTypes*/ eNewValue)
 		pointer(CREATE_ASSERT_DATA)->setActivityType((ActivityTypes) eNewValue);
 }
 
+int CySelectionGroup::getAutomateTurn()
+{
+	return m_pSelectionGroup ? m_pSelectionGroup->getAutomateTurn() : -1;
+}
+
 int /*AutomateTypes*/ CySelectionGroup::getAutomateType()
 {
 	return m_pSelectionGroup ? m_pSelectionGroup->getAutomateType() : NO_AUTOMATE;
@@ -290,6 +295,17 @@ bool CySelectionGroup::canAssignTradeRoute(int iRouteID, bool bReusePath) const
 int CySelectionGroup::getNumUnits()
 {
 	return m_pSelectionGroup ? m_pSelectionGroup->getNumUnits() : -1;
+}
+
+// WTP: the target of the last order to move that a player gave, also when it failed at once (no way): for the waypoints of Python
+int CySelectionGroup::wtpLastManualMoveX()
+{
+	return CvSelectionGroup::s_iWtpLastManualMoveX;
+}
+
+int CySelectionGroup::wtpLastManualMoveY()
+{
+	return CvSelectionGroup::s_iWtpLastManualMoveY;
 }
 
 void CySelectionGroup::clearMissionQueue()

@@ -57,6 +57,7 @@ public:
 	DllExport void setUnitPromotionHelp(CvWStringBuffer &szString, const CvUnit* pUnit);
 	DllExport void setPlotListHelp(CvWStringBuffer &szString, const CvPlot* pPlot, bool bOneLine, bool bShort);
 	DllExport bool setCombatPlotHelp(CvWStringBuffer &szString, CvPlot* pPlot);
+	void setPlotHelpAlone(CvWStringBuffer& szString, CvPlot* pPlot, const CvUnit* pUnit); // WTP: the plot help as if only this unit stood on the plot
 	DllExport void setPlotHelp(CvWStringBuffer &szString, CvPlot* pPlot);
 	void setCityPlotHelp(CvWStringBuffer &szString, CvPlot* pPlot); // city plot mouse over help - inaiwae
 	DllExport void setCityBarHelp(CvWStringBuffer &szString, CvCity* pCity);
@@ -122,6 +123,8 @@ private:
 	void eventGoldHelp(CvWStringBuffer& szBuffer, EventTypes eEvent, PlayerTypes ePlayer, PlayerTypes eOtherPlayer);
 
 	std::vector<int*> m_apbPromotion;
+	int m_iYieldTotalForHelp; // plot help: amount of this yield in all cargo slots (the sell prices of the total are shown in a fourth line)
+	bool m_bSkipYieldPrices; // plot help: the sell prices of a cargo yield are shown once, not for every slot of the same yield
 
 	void setCityPlotYieldValueString(CvWStringBuffer& szString, CvCity* pCity, int iIndex, bool bAvoidGrowth, bool bIgnoreGrowth, bool bIgnoreFood = false);
 	void setYieldValueString(CvWStringBuffer& szString, int iValue, bool bActive = false, bool bMakeWhitespace = false);

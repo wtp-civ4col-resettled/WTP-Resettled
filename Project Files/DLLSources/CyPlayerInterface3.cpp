@@ -48,6 +48,7 @@ void CyPlayerPythonInterface3(python::class_<CyPlayer>& x)
 		.def("getTotalLandScored", &CyPlayer::getTotalLandScored, "int ()")
 		.def("getGold", &CyPlayer::getGold, "int ()")
 		.def("getMilitaryUpkeep", &CyPlayer::getMilitaryUpkeep, "int ()") // WTP
+		.def("getMilitaryUpkeepUnitCount", &CyPlayer::getMilitaryUpkeepUnitCount, "int () - WTP: the units that the military upkeep counts")
 		.def("getDomesticMarketIncome", &CyPlayer::getDomesticMarketIncome, "int ()") // WTP
 		.def("setPioneerPlan", &CyPlayer::setPioneerPlan, "void (int iX, int iY, int iBuild, int iPriority)") // WTP
 		.def("getPioneerPlanBuild", &CyPlayer::getPioneerPlanBuild, "int (int iX, int iY)") // WTP
@@ -55,6 +56,7 @@ void CyPlayerPythonInterface3(python::class_<CyPlayer>& x)
 		.def("startPrivateBuild", &CyPlayer::startPrivateBuild, "bool (int iX, int iY, int iBuild)") // WTP
 		.def("setGold", &CyPlayer::setGold, "void (int iNewValue)")
 		.def("changeGold", &CyPlayer::changeGold, "void (int iChange)")
+		.def("changeGoldKind", &CyPlayer::changeGoldKind, "void (int iChange, int iKind, int iPartner) - WTP: changeGold with the kind of the ledger of the treasury (window Balance) and the partner (-1: none)")
 		.def("getAdvancedStartPoints", &CyPlayer::getAdvancedStartPoints, "int ()")
 		.def("setAdvancedStartPoints", &CyPlayer::setAdvancedStartPoints, "void (int iNewValue)")
 		.def("changeAdvancedStartPoints", &CyPlayer::changeAdvancedStartPoints, "void (int iChange)")
@@ -118,6 +120,8 @@ void CyPlayerPythonInterface3(python::class_<CyPlayer>& x)
 		.def("getYieldSoldTotal", &CyPlayer::getYieldSoldTotal, "int (TradeLocationTypes eLocation, int /*YieldTypes*/ eIndex)")
 		.def("getMissionaryPoints", &CyPlayer::getMissionaryPoints, "int (int /*PlayerTypes*/ ePlayer)") 
 		.def("missionaryThreshold", &CyPlayer::missionaryThreshold, "int (int /*PlayerTypes*/ ePlayer)") 
+		.def("getNativeWaypoint", &CyPlayer::getNativeWaypoint, "int (int iPlotIndex) - WTP: the waypoint of the settlement: id of the city, or 1000000 + plot index of a waypoint of the player on the map, -1 if none")
+		.def("setNativeWaypoint", &CyPlayer::setNativeWaypoint, "void (int iPlotIndex, int iTarget) - WTP: id of the city or 1000000 + plot index, -1 removes the waypoint")
 		.def("getMissionaryRateModifier", &CyPlayer::getMissionaryRateModifier, "int (int /*PlayerTypes*/ ePlayer)")
 		//WTP, ray Kings Used Ship - START
 		.def("getRandomUsedShipClassTypeID", &CyPlayer::getRandomUsedShipClassTypeID, "int ()") 

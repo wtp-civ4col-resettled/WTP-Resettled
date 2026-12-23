@@ -74,8 +74,18 @@ public:
 	int getFirstBuildingOrder(int /*BuildingTypes*/ eBuilding);
 	int getProduction();
 	int getProductionNeeded(int /*YieldTypes*/ eYield);
+	int getBuildingYieldProductionNeeded(int /*BuildingTypes*/ eBuilding, int /*YieldTypes*/ eYield); // WTP: cost of a building for this city
 	int getProductionTurnsLeft();
 	int getUnitProductionTurnsLeft(int /*UnitTypes*/ iUnit, int iNum);
+	// WTP: the window of the production choice (CvProductionChooserScreen.py)
+	int wtpRecommendedUnit();
+	int wtpRecommendedBuilding();
+	int wtpBuyMissingYieldsPrice(int /*UnitTypes*/ iUnit, int /*BuildingTypes*/ iBuilding);
+	int wtpHurryGoldFor(int /*UnitTypes*/ iUnit, int /*BuildingTypes*/ iBuilding);
+	std::wstring wtpProductionHeaderText(int /*OrderTypes*/ iOrder, int iData, bool bFinish);
+	std::wstring wtpProductionCannotBuildText();
+	std::wstring wtpLockedUpgradeText(int /*BuildingTypes*/ iBuilding);
+	int wtpStorageTurnsToFull() const;
 	int getBuildingProductionTurnsLeft(int /*BuildingTypes*/ iBuilding, int iNum);								
 	void setProduction(int iNewValue);
 	void changeProduction(int iChange);
@@ -168,6 +178,7 @@ public:
 	void setAllCitizensAutomated(bool bAutomated);
 	bool isProductionAutomated();
 	bool isAutoAssignTarget(); // WTP
+	bool isCitizenAutomation(); // WTP: the citizen automation of the colony is on
 	void setAutoAssignTarget(bool bNewValue); // WTP
 	void setProductionAutomated(bool bNewValue);
 	bool isWallOverride() const;
@@ -208,6 +219,7 @@ public:
 	int getYieldRushed(int /*YieldTypes*/ eYield) const;
 	int calculateNetYield(int /*YieldTypes*/ eYield) const;
 	python::list calculateNetYieldList() const;
+	python::list getStorageOverflowForecast() const; // WTP: NUM_YIELD_TYPES pieces lost / sold per good, then NUM_YIELD_TYPES gold
 	int calculateActualYieldProduced(int /*YieldTypes*/ eYield) const;
 	int calculateActualYieldConsumed(int /*YieldTypes*/ eYield) const;
 
@@ -292,6 +304,13 @@ public:
 	bool removePopulationUnit(CyUnit* pUnit, bool bDelete, int /*ProfessionTypes*/ eProfession);
 
 	bool canTeach(int iUnit) const;
+	// expert queue - start
+	int getSpecialistTuition(int iUnit) const;
+	int getExpertQueueSkipReason(int iUnit, int iTargetCityID) const;
+	int getExpertMinTeachLevel() const;
+	int getExpertMaxTravelTurns() const;
+	int getExpertTravelTurns(int iCityID) const;
+	// expert queue - end
 
 	int getTeachUnitClass();
 	int getTeachUnit() const; // native advisor update - Nightinggale
@@ -381,6 +400,23 @@ public:
 	int getImportsLimit(int /*YieldTypes*/ eYield) const;	// R&R mod, vetiarvind, max yield import limit
 	// transport feeder - start - Nightinggale
 	bool isImportFeeder(int /*YieldTypes*/ eYield) const;
+	// WTP: for the trade route screen (python)
+	bool isAutoExport(int /*YieldTypes*/ eYield) const;
+	int getImportDomains(int /*YieldTypes*/ eYield) const;
+	int getExportDomains(int /*YieldTypes*/ eYield) const;
+	bool isAutoMarketImport() const;
+	bool isStorageOverfillOk() const; // WTP
+	int getStorageLossSellPercentage() const; // WTP
+	std::wstring getMarketStatsData(int iWindowTurns) const; // WTP: market and custom house per good (iWindowTurns 0: the whole game, else the last turns), lines "yield\tnumbers" (CvCity::MarketStats), only goods with numbers
+	std::wstring getMarketAmountHistoryData() const; // WTP: the same for the amounts of goods (CvCity::MSA_...)
+	std::wstring getMarketGoodHistoryData() const; // WTP: the sales per good: first line "Y<tab>good ids", then per turn "turn<tab>gold of the sales, amount sold, value lost per good"
+	std::wstring getChainHistoryData() const; // WTP: history of the production chains: first line "Y<tab>pairs" (raw material * NUM_YIELD_TYPES + product), then per turn "turn<tab>consumed and made per pair"
+	std::wstring getGrowthHistoryData() const; // WTP: growth and production history of the city: first line "Y<tab>good ids", then per turn "turn<tab>citizens, on plots, in buildings, without work<tab>amount produced, consumed and stored per good"
+	std::wstring getMarketHistoryData() const; // WTP: the history of the market and the custom house, lines "start turn\tnumbers" (CvCity::MSH_...), the last line is the block that runs now
+	bool isMarketDemandYield(int /*YieldTypes*/ eYield) const;
+	int getMarketImportMaintain(int /*YieldTypes*/ eYield) const; // WTP: the level the automatic market import keeps in the colony (-1: the market does not ask for the good)
+	int getMarketImportLimit(int /*YieldTypes*/ eYield) const; // WTP: the import limit the automatic market import sets (-1: same)
+	bool isYieldInTradeRouteCondensedList(int /*YieldTypes*/ eYield) const;
 	bool isAutoImportStopped(int /*YieldTypes*/ eYield) const;
 	int getAutoMaintainThreshold(int /*YieldTypes*/ eYield) const;
 	// transport feeder - end - Nightinggale

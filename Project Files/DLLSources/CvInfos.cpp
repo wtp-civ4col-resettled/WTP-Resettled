@@ -5372,6 +5372,26 @@ int CvBuildingInfo::getPowerValue() const
 }
 int CvBuildingInfo::getYieldStorage() const
 {
+	// WTP: the storage of the warehouse line and the custom houses is scaled by WAREHOUSE_STORAGE_PERCENT (GlobalDefinesAlt.xml),
+	// on top of the game speed (iStoragePercent). All users of the storage (city capacity, tooltip, AI, Python) get the scaled value.
+	if (m_iYieldStorage > 0)
+	{
+		static const BuildingTypes aeWarehouses[] =
+		{
+			(BuildingTypes)GC.getInfoTypeForString("BUILDING_WAREHOUSE"),
+			(BuildingTypes)GC.getInfoTypeForString("BUILDING_WAREHOUSE_EXPANSION"),
+			(BuildingTypes)GC.getInfoTypeForString("BUILDING_WAREHOUSE_EXPANSION_2"),
+			(BuildingTypes)GC.getInfoTypeForString("BUILDING_CUSTOM_HOUSE"),
+			(BuildingTypes)GC.getInfoTypeForString("BUILDING_CUSTOM_OFFICE")
+		};
+		for (int i = 0; i < 5; ++i)
+		{
+			if (aeWarehouses[i] != NO_BUILDING && this == &GC.getBuildingInfo(aeWarehouses[i]))
+			{
+				return m_iYieldStorage * GC.getDefineINT("WAREHOUSE_STORAGE_PERCENT") / 100;
+			}
+		}
+	}
 	return m_iYieldStorage;
 }
 // WTP, ray, new Harbour System - START
@@ -7351,6 +7371,7 @@ m_iNativePacifismPercent(0),
 m_iMissionFailureThresholdPercent(0),
 m_iKingNumUnitMultiplier(0),
 m_iWaveTurns(0),	// TAC - AI Revolution - koma13
+m_iMilitaryUpkeepPercent(100), // WTP
 m_aiGoodies(NULL)
 {
 }
@@ -7545,6 +7566,11 @@ int CvHandicapInfo::getKingGoldThresholdPercent() const
 }
 
 // TAC - AI Revolution - koma13 - START
+// WTP: the military upkeep of the human player in percent
+int CvHandicapInfo::getMilitaryUpkeepPercent() const
+{
+	return m_iMilitaryUpkeepPercent;
+}
 int CvHandicapInfo::getWaveTurns() const
 {
 	return m_iWaveTurns;
@@ -7633,6 +7659,7 @@ void CvHandicapInfo::read(FDataStreamBase* stream)
 
 	stream->ReadString(m_szHandicapName);
 	stream->Read(&m_iWaveTurns);	// TAC - AI Revolution - koma13
+	stream->Read(&m_iMilitaryUpkeepPercent); // WTP
 
 	// Arrays
 	SAFE_DELETE_ARRAY(m_aiGoodies);
@@ -7704,6 +7731,7 @@ void CvHandicapInfo::write(FDataStreamBase* stream)
 	stream->WriteString(m_szHandicapName);
 
 	stream->Write(m_iWaveTurns);	// TAC - AI Revolution - koma13
+	stream->Write(m_iMilitaryUpkeepPercent); // WTP
 
 	// Arrays
 	stream->Write(getNumGoodies(), m_aiGoodies);
@@ -7772,6 +7800,7 @@ bool CvHandicapInfo::read(CvXMLLoadUtility* pXML)
 	pXML->GetChildXmlValByName(&m_iKingNumUnitMultiplier, "iKingNumUnitMultiplier");
 	// TAC - AI Revolution - koma13 - START
 	pXML->GetChildXmlValByName(&m_iWaveTurns, "iWaveTurns");
+	pXML->GetChildXmlValByName(&m_iMilitaryUpkeepPercent, "iMilitaryUpkeepPercent", 100); // WTP
 	if(gDLL->getXMLIFace()->SetToChildByTagName(pXML->GetXML(), "Waves"))
 	{
 		if(gDLL->getXMLIFace()->SetToChildByTagName(pXML->GetXML(), "Wave"))
@@ -8499,6 +8528,7 @@ m_bActsAsCity(true),
 m_bFort(true), // R&R, ray, Monasteries and Forts
 m_bMonastery(true), // R&R, ray, Monasteries and Forts
 m_bCanal(true), // WTP, ray, Canal - START
+m_bDeepCanal(false),
 m_bNotAllowedNextToSameAsItself(false), // WTP, ray, Not allowed next to itself - START
 m_bHillsMakesValid(false),
 m_bRiverSideMakesValid(false),
@@ -8690,6 +8720,11 @@ bool CvImprovementInfo::isMonastery() const
 bool CvImprovementInfo::isCanal() const
 {
 	return m_bCanal;
+}
+
+bool CvImprovementInfo::isDeepCanal() const
+{
+	return m_bDeepCanal;
 }
 // WTP, ray, Canal - END
 
@@ -8914,6 +8949,7 @@ void CvImprovementInfo::read(FDataStreamBase* stream)
 	stream->Read(&m_bFort); // R&R, ray, Monasteries and Forts
 	stream->Read(&m_bMonastery); // R&R, ray, Monasteries and Forts
 	stream->Read(&m_bCanal); // WTP, ray, Canal - START
+	stream->Read(&m_bDeepCanal);
 	stream->Read(&m_bNotAllowedNextToSameAsItself);// WTP, ray, Not allowed next to itself - START
 	stream->Read(&m_bHillsMakesValid);
 	stream->Read(&m_bRiverSideMakesValid);
@@ -9004,6 +9040,7 @@ void CvImprovementInfo::write(FDataStreamBase* stream)
 	stream->Write(m_bFort); // R&R, ray, Monasteries and Forts
 	stream->Write(m_bMonastery); // R&R, ray, Monasteries and Forts
 	stream->Write(m_bCanal); // WTP, ray, Canal - START
+	stream->Write(m_bDeepCanal);
 	stream->Write(m_bNotAllowedNextToSameAsItself);// WTP, ray, Not allowed next to itself - START
 	stream->Write(m_bHillsMakesValid);
 	stream->Write(m_bRiverSideMakesValid);
@@ -9059,6 +9096,7 @@ bool CvImprovementInfo::read(CvXMLLoadUtility* pXML)
 	pXML->GetChildXmlValByName(&m_bFort, "bFort"); // R&R, ray, Monasteries and Forts
 	pXML->GetChildXmlValByName(&m_bMonastery, "bMonastery"); // R&R, ray, Monasteries and Forts
 	pXML->GetChildXmlValByName(&m_bCanal, "bCanal"); // WTP, ray, Canal - START
+	pXML->GetChildXmlValByName(&m_bDeepCanal, "bDeepCanal");
 	pXML->GetChildXmlValByName(&m_bNotAllowedNextToSameAsItself, "bNotAllowedNextToSameAsItself"); // WTP, ray, Not allowed next to itself - START
 	pXML->GetChildXmlValByName(&m_bHillsMakesValid, "bHillsMakesValid");
 	pXML->GetChildXmlValByName(&m_bRiverSideMakesValid, "bRiverSideMakesValid");
@@ -10289,6 +10327,7 @@ m_bBadCityLocation(false),// WTP, ray, Health Overhaul
 m_iWorldSoundscapeScriptId(0),
 m_aiYields(NULL),
 m_aiRiverYieldIncrease(NULL),
+m_aiHillsYieldChange(NULL),
 m_ai3DAudioScriptFootstepIndex(NULL)
 {
 }
@@ -10303,6 +10342,7 @@ CvTerrainInfo::~CvTerrainInfo()
 {
 	SAFE_DELETE_ARRAY(m_aiYields);
 	SAFE_DELETE_ARRAY(m_aiRiverYieldIncrease);
+	SAFE_DELETE_ARRAY(m_aiHillsYieldChange);
 	SAFE_DELETE_ARRAY(m_ai3DAudioScriptFootstepIndex);
 }
 int CvTerrainInfo::getMovementCost() const
@@ -10374,6 +10414,12 @@ int CvTerrainInfo::getRiverYieldIncrease(YieldTypes eYield) const
 	FAssertMsg(eYield > NO_YIELD, "Index out of bounds");
 	return m_aiRiverYieldIncrease ? m_aiRiverYieldIncrease[eYield] : -1;
 }
+int CvTerrainInfo::getHillsYieldChange(YieldTypes eYield) const
+{
+	FAssertMsg(eYield < NUM_YIELD_TYPES, "Index out of bounds");
+	FAssertMsg(eYield > NO_YIELD, "Index out of bounds");
+	return m_aiHillsYieldChange ? m_aiHillsYieldChange[eYield] : 0;
+}
 int CvTerrainInfo::get3DAudioScriptFootstepIndex(int i) const
 {
 //	FAssertMsg(i < ?, "Index out of bounds");
@@ -10391,6 +10437,7 @@ bool CvTerrainInfo::read(CvXMLLoadUtility* pXML)
 	setArtDefineTag(szTextVal);
 	pXML->SetVariableListTagPair(&m_aiYields, "Yields", NUM_YIELD_TYPES, 0);
 	pXML->SetVariableListTagPair(&m_aiRiverYieldIncrease, "RiverYieldIncreases", NUM_YIELD_TYPES, 0);
+	pXML->SetVariableListTagPair(&m_aiHillsYieldChange, "HillsYieldChanges", NUM_YIELD_TYPES, 0);
 
 	pXML->GetChildXmlValByName(&m_bWater, "bWater");
 	pXML->GetChildXmlValByName(&m_bImpassable, "bImpassable");
@@ -14571,7 +14618,9 @@ bool CvAttachableInfo::read(CvXMLLoadUtility* pXML)
 //
 CvGameOptionInfo::CvGameOptionInfo() :
 m_bDefault(false),
-m_bVisible(true)
+m_bVisible(true),
+m_bScenarioOnly(false),
+m_bHeader(false)
 {
 }
 CvGameOptionInfo::~CvGameOptionInfo()
@@ -14596,6 +14645,10 @@ bool CvGameOptionInfo::getScenarioOnly() const
 {
 	return m_bScenarioOnly;
 }
+bool CvGameOptionInfo::isHeader() const
+{
+	return m_bHeader;
+}
 bool CvGameOptionInfo::read(CvXMLLoadUtility* pXML)
 {
 	if (!CvInfoBase::read(pXML))
@@ -14605,6 +14658,13 @@ bool CvGameOptionInfo::read(CvXMLLoadUtility* pXML)
 	pXML->GetChildXmlValByName(&m_bDefault, "bDefault");
 	pXML->GetChildXmlValByName(&m_bVisible, "bVisible");
 	pXML->GetChildXmlValByName(&m_bScenarioOnly, "bScenarioOnly", false);
+	// WTP: the exe lists the game options in the order of the XML; a GAMEOPTION_HEADER_* entry is a heading of the following options,
+	// it has a checkbox like any option, but no effect and it always stays off
+	m_bHeader = (strncmp(getType(), "GAMEOPTION_HEADER_", 18) == 0);
+	if (m_bHeader)
+	{
+		m_bDefault = false;
+	}
 	return true;
 }
 //////////////////////////////////////////////////////////////////////////

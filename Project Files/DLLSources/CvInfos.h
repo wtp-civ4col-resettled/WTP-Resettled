@@ -2077,6 +2077,7 @@ public:
 
 	// TAC - AI Revolution - koma13 - START
 	int getWaveTurns() const;
+	int getMilitaryUpkeepPercent() const; // WTP
 	int getNumWaves();
 	int getWaves(int index);
 	// TAC - AI Revolution - koma13 - END
@@ -2147,6 +2148,7 @@ protected:
 
 	// TAC - AI Revolution - koma13 - START
 	int m_iWaveTurns;
+	int m_iMilitaryUpkeepPercent; // WTP
 	std::vector<int> m_aWaves;
 	// TAC - AI Revolution - koma13 - END
 
@@ -2477,6 +2479,7 @@ public:
 	bool isFort() const; // R&R, ray, Monasteries and Forts
 	bool isMonastery() const; // R&R, ray, Monasteries and Forts
 	bool isCanal() const; // WTP, ray, Canal
+	bool isDeepCanal() const;
 	bool isNotAllowedNextToSameAsItself() const; // WTP, ray, Not allowed next to itself - START
 	bool isHillsMakesValid() const;
 	bool isRiverSideMakesValid() const;
@@ -2556,6 +2559,7 @@ protected:
 	bool m_bFort; // R&R, ray, Monasteries and Forts
 	bool m_bMonastery; // R&R, ray, Monasteries and Forts
 	bool m_bCanal; // WTP, ray, Canal - START
+	bool m_bDeepCanal;
 	bool m_bNotAllowedNextToSameAsItself; // WTP, ray, Not allowed next to itself - START
 	bool m_bHillsMakesValid;
 	bool m_bRiverSideMakesValid;
@@ -2967,6 +2971,7 @@ public:
 	// Arrays
 	int getYield(YieldTypes eYield) const;
 	int getRiverYieldIncrease(YieldTypes eYield) const;
+	int getHillsYieldChange(YieldTypes eYield) const; // WTP: terrain specific change on hills, added to the yield's iHillsChange
 	DllExport int get3DAudioScriptFootstepIndex(int i) const;
 	// Other
 	DllExport const CvArtInfoTerrain* getArtInfo() const;
@@ -2992,6 +2997,7 @@ protected:
 	// Arrays
 	int* m_aiYields;
 	int* m_aiRiverYieldIncrease;
+	int* m_aiHillsYieldChange;
 	int* m_ai3DAudioScriptFootstepIndex;
 private:
 	CvString m_szArtDefineTag;
@@ -4371,12 +4377,14 @@ public:
 	DllExport bool getDefault() const;
 	DllExport bool getVisible() const;
 	bool getScenarioOnly() const;
+	bool isHeader() const;
 	bool read(CvXMLLoadUtility* pXML);
 
 private:
 	bool m_bDefault;
 	bool m_bVisible;
 	bool m_bScenarioOnly;
+	bool m_bHeader; // WTP: GAMEOPTION_HEADER_* is only a heading in the option list of the custom game screen
 };
 
 //++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++

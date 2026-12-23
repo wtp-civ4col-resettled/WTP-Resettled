@@ -27,9 +27,44 @@
 #include "KmodPathFinder.h"
 #include "BetterBTSAI.h"
 
+// WTP: the target of the last order to move of a player (see CvSelectionGroup.h)
+int CvSelectionGroup::s_iWtpLastManualMoveX = -1;
+int CvSelectionGroup::s_iWtpLastManualMoveY = -1;
+
 KmodPathFinder CvSelectionGroup::path_finder; // K-Mod
 
 // Public Functions...
+
+// WTP: the turn the automation of a group was switched on (shown in the logistics manager). Not a member of the group, the exe does not tolerate a bigger CvSelectionGroup.
+// Key: owner and ID of the group. Only groups with an automation have an entry.
+static std::map<std::pair<int, int>, int>& getAutomateTurnTable()
+{
+	static std::map<std::pair<int, int>, int> aTable;
+	return aTable;
+}
+
+int CvSelectionGroup::getAutomateTurn() const
+{
+	const std::map<std::pair<int, int>, int>& aTable = getAutomateTurnTable();
+	std::map<std::pair<int, int>, int>::const_iterator it = aTable.find(std::make_pair((int)m_eOwner, m_iID));
+	if (it == aTable.end())
+	{
+		return -1;
+	}
+	return it->second;
+}
+
+void CvSelectionGroup::setAutomateTurn(int iTurn)
+{
+	if (iTurn < 0)
+	{
+		getAutomateTurnTable().erase(std::make_pair((int)m_eOwner, m_iID));
+	}
+	else
+	{
+		getAutomateTurnTable()[std::make_pair((int)m_eOwner, m_iID)] = iTurn;
+	}
+}
 
 CvSelectionGroup::CvSelectionGroup()
 {
@@ -60,6 +95,7 @@ void CvSelectionGroup::init(int iID, PlayerTypes eOwner)
 
 void CvSelectionGroup::uninit()
 {
+	setAutomateTurn(-1); // WTP: the entry of the table (no entry without a group)
 	m_units.clear();
 	m_aTradeRoutes.clear();
 	m_missionQueue.clear();
@@ -484,6 +520,13 @@ void CvSelectionGroup::pushMission(MissionTypes eMission, int iData1, int iData2
 	mission.iData2 = iData2;
 	mission.iFlags = iFlags;
 	mission.iPushTurn = GC.getGameINLINE().getGameTurn();
+
+	if (bManual && eMission == MISSION_MOVE_TO)
+	{
+		// WTP: kept for the waypoints of Python (see s_iWtpLastManualMoveX)
+		s_iWtpLastManualMoveX = iData1;
+		s_iWtpLastManualMoveY = iData2;
+	}
 
 	if (canAllMove()) // K-Mod. Do not set the AI mission type if this is just a "follow" command!
 		AI_setMissionAI(eMissionAI, pMissionAIPlot, pMissionAIUnit);
@@ -2821,6 +2864,10 @@ bool CvSelectionGroup::groupAttack(AssertCallerData assertData, int iX, int iY, 
 	} // K-Mod end
 
 	FAssertMsg(pDestPlot != NULL, "DestPlot is not assigned a valid value");
+	// WTP: crash protection. A mission with coordinates outside the map (plotINLINE gives NULL) crashed to the desktop in the stepDistance line below
+	// (CrashLog 2026-12-03). No attack is possible without a target plot; the caller goes on with the normal movement.
+	if (pDestPlot == NULL)
+		return false;
 
 	if (getNumUnits() <= 0)
 		return false; // advc
@@ -3070,6 +3117,9 @@ bool CvSelectionGroup::groupPathTo(int iX, int iY, int iFlags)
 
 	CvPlot* const pDestPlot = GC.getMap().plotINLINE(iX, iY);
 	FAssertMsg(pDestPlot != NULL, "DestPlot is not assigned a valid value");
+	// WTP: crash protection (see groupAttack): coordinates outside the map give no plot, the path finder would read its coordinates
+	if (pDestPlot == NULL)
+		return false;
 
 	FAssertMsg(canAllMove(), "canAllMove is expected to be true");
 
@@ -3303,7 +3353,7 @@ bool CvSelectionGroup::isAmphibPlot(const CvPlot* pPlot) const
 		bFriendly = pPlot->isFriendlyCity(*pUnit, true);
 	}
 
-	return ((getDomainType() == DOMAIN_SEA) && pPlot->isCoastalLand() && !bFriendly);
+	return ((getDomainType() == DOMAIN_SEA) && pPlot->isCoastalLand() && !bFriendly && !pPlot->isCanal());
 }
 
 
@@ -3599,6 +3649,7 @@ void CvSelectionGroup::setAutomateType(AutomateTypes eNewValue, bool bImplicit)
 	{
 		const AutomateTypes eOldValue = getAutomateType();
 		m_eAutomateType = eNewValue;
+		setAutomateTurn((eNewValue == NO_AUTOMATE) ? -1 : GC.getGameINLINE().getGameTurn()); // WTP: since when (the window of the logistics manager shows it)
 
 		clearMissionQueue();
 		setActivityType(ACTIVITY_AWAKE);
@@ -3696,6 +3747,19 @@ void CvSelectionGroup::setAutomateType(AutomateTypes eNewValue, bool bImplicit)
 		if (eNewValue != AUTOMATE_TRANSPORT_ROUTES)
 		{
 			clearTradeRoutes();
+		}
+
+		// WTP: a transport automated by the player while selected stays selected (the game does not jump on to the next unit)
+		if ((eNewValue == AUTOMATE_TRANSPORT_FULL || eNewValue == AUTOMATE_TRANSPORT_ROUTES) && getHeadUnit() != NULL
+			&& isHuman() && getOwnerINLINE() == GC.getGameINLINE().getActivePlayer() && IsSelected())
+		{
+			GC.getGameINLINE().keepSelectedAutomated(getHeadUnit()->getID());
+		}
+
+		// WTP: full transport automation switched on by the player: offer a name (Autoroute n)
+		if (eNewValue == AUTOMATE_TRANSPORT_FULL && !bImplicit)
+		{
+			offerTransportName(true);
 		}
 	}
 }
@@ -3884,7 +3948,11 @@ bool CvSelectionGroup::addUnit(CvUnit* pUnit, bool bMinimalChange)
 		if (pLoopUnit != NULL && (
 			(pUnit->AI_groupFirstVal() > pLoopUnit->AI_groupFirstVal()) ||
 			  ((pUnit->AI_groupFirstVal() == pLoopUnit->AI_groupFirstVal()) &&
-				 (pUnit->AI_groupSecondVal() > pLoopUnit->AI_groupSecondVal()))))
+				 // WTP: with the same values the unit with the lower ID goes first (the order of the units in a group must not depend on the
+				 // order they joined in; idea: StaticShielding/Mod, 95c97c5)
+				 ((pUnit->AI_groupSecondVal() > pLoopUnit->AI_groupSecondVal()) ||
+				  ((pUnit->AI_groupSecondVal() == pLoopUnit->AI_groupSecondVal()) &&
+				   (pUnit->getID() < pLoopUnit->getID()))))))
 		{
 			m_units.insertBefore(pUnit->getIDInfo(), pUnitNode);
 			bAdded = true;
@@ -4581,9 +4649,24 @@ void CvSelectionGroup::assignTradeRoute(int iRouteID, bool bAssign)
 		else
 		{
 			setAutomateType(AUTOMATE_TRANSPORT_ROUTES);
+			offerTransportName(false); // WTP: first trade route: offer a name (Handelsroute n)
 		}
 	}
 	gDLL->getInterfaceIFace()->setDirty(Domestic_Advisor_DIRTY_BIT, true);
+}
+
+// WTP: the python side (CvTransportRoutesOverview) opens the popup with the numbered name (nothing for names that are already numbered)
+void CvSelectionGroup::offerTransportName(bool bAuto)
+{
+	CvUnit* pHead = getHeadUnit();
+	if (pHead == NULL || !isHuman() || getOwnerINLINE() != GC.getGameINLINE().getActivePlayer())
+	{
+		return;
+	}
+	CyArgsList argsList;
+	argsList.add(pHead->getID());
+	argsList.add(bAuto ? 1 : 0);
+	gDLL->getPythonIFace()->callFunction(PYScreensModule, "askTransportName", argsList.makeFunctionArgs());
 }
 
 bool CvSelectionGroup::isAssignedTradeRoute(int iRouteId) const

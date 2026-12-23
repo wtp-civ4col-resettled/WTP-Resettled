@@ -2,10 +2,20 @@
 
 #include "CvGameCoreDLL.h"
 #include "CvDLLButtonPopup.h"
+#include <algorithm>
+#include <ctime>
+#include <set>
+#include <utility>
 #include "CvGlobals.h"
 #include "CvPlayerAI.h"
 #include "CvGameAI.h"
 #include "CvTeamAI.h"
+
+// WTP: the button number of a waypoint on the map in the windows "Select destination" and of the waypoint of a settlement: WP_BUTTON_BASE + x * 1000 + y. The colonies
+// have their ID as button number, and the IDs of colonies are not small (106502 happened), so the base lies far above every ID (a base of 100000 took the colony
+// Willemstad for a waypoint at (6,502): the order had no destination plot and crashed the game)
+static const int WP_BUTTON_BASE = 1000000000;
+
 #include "CvMap.h"
 #include "CvPlot.h"
 #include "CvArtFileMgr.h"
@@ -24,6 +34,214 @@
 #include "CvDLLEventReporterIFaceBase.h"
 #include "CvPythonCaller.h"
 #include "DesyncMonitor.h"
+
+// (behind the includes: the helpers use gDLL->getInterfaceIFace())
+// expert queue - start
+// Request popup: true = all cities (default): the experts the school of any city of the player can teach; the entries made in this mode may be
+// trained by any school. false = this city: only the experts the school of the city of the popup can teach; the entries made in this mode
+// are only for the school of this city. Changed by the button at the top of the popup, which opens the popup again. Local to the player
+// (user interface only).
+// WTP: third mode: buy in Europe. The entries made in it are bought at turn start (switch and gold reserve in the main interface),
+// the expert sails over and goes to his job by himself.
+enum { EXPERT_QUEUE_MODE_ALL, EXPERT_QUEUE_MODE_CITY, EXPERT_QUEUE_MODE_EUROPE, NUM_EXPERT_QUEUE_MODES };
+static int s_iExpertQueueMode = EXPERT_QUEUE_MODE_ALL;
+static const int EXPERT_QUEUE_TOGGLE_BUTTON = 1000; // button number of that button
+static void handleExpertQueueQuickMenu(PopupReturn* pPopupReturn, CvPopupInfo& info); // WTP: quick menu of a job (below)
+
+// Spinners of the request popup (launchExpertQueueJobPopup). Count spinner: the profession of a job, or NUM_PROFESSION_TYPES + unit for
+// an expert without a job. The priority spinner of the same row has the same number behind all count spinners.
+static int expertQueueCountSpinner(ProfessionTypes eProfession, UnitTypes eUnit)
+{
+	return (eProfession != NO_PROFESSION) ? (int)eProfession : NUM_PROFESSION_TYPES + (int)eUnit;
+}
+
+static int expertQueuePrioritySpinner(ProfessionTypes eProfession, UnitTypes eUnit)
+{
+	return NUM_PROFESSION_TYPES + NUM_UNIT_TYPES + expertQueueCountSpinner(eProfession, eUnit);
+}
+
+// The entries of one row of the popup: a job at a spot (eProfession, iCityPlot) or an expert without a job (eUnit) for the city.
+static void getExpertQueueRowEntries(const CvPlayer& kPlayer, int iCityID, ProfessionTypes eProfession, UnitTypes eUnit, int iCityPlot, std::vector<int>& aiIDs)
+{
+	const bool bEurope = (s_iExpertQueueMode == EXPERT_QUEUE_MODE_EUROPE);
+	for (int i = 0; i < kPlayer.getExpertQueueSize(); ++i)
+	{
+		const CvPlayer::ExpertQueueEntry& kEntry = kPlayer.getExpertQueueEntry(i);
+		if (kEntry.iCityID != iCityID || kPlayer.isExpertQueueEuropeEntry(i) != bEurope)
+		{
+			continue;
+		}
+		if (eProfession != NO_PROFESSION ? (kEntry.eProfession == eProfession && kEntry.iCityPlot == iCityPlot) : (kEntry.eProfession == NO_PROFESSION && kEntry.eUnit == eUnit))
+		{
+			aiIDs.push_back(kEntry.iID);
+		}
+	}
+}
+
+// Rank of the first entry of a row (0 = no rank or nothing queued), its ID (-1 = nothing queued) and the school the rank counts for (-1 = no rank).
+static int getExpertQueueRowRank(const CvPlayer& kPlayer, int iCityID, ProfessionTypes eProfession, UnitTypes eUnit, int iCityPlot, int& iFirstID, int& iRankSchool)
+{
+	std::vector<int> aiIDs;
+	getExpertQueueRowEntries(kPlayer, iCityID, eProfession, eUnit, iCityPlot, aiIDs);
+	iFirstID = aiIDs.empty() ? -1 : aiIDs[0];
+	iRankSchool = -1;
+	if (aiIDs.empty())
+	{
+		return 0;
+	}
+	const CvPlayer::ExpertQueueEntry& kEntry = kPlayer.getExpertQueueEntry(kPlayer.getExpertQueueIndex(aiIDs[0]));
+	iRankSchool = (kEntry.iRank > 0) ? kEntry.iRankCity : -1;
+	return kEntry.iRank;
+}
+
+// What the popup asks for one row: iWanted experts, the first of them with rank iRank (0 = none, -1 = no rank spinner in this row).
+// aiIDs: the entries of the row now. The popup cannot react to its own spinners while it is open, so everything is resolved when OK is pressed.
+struct ExpertQueueRowRequest
+{
+	ProfessionTypes eProfession;
+	UnitTypes eUnit;
+	int iCityPlot;
+	int iWanted;
+	int iRank;
+	std::vector<int> aiIDs;
+};
+
+static bool isExpertQueueRowRequestBefore(const ExpertQueueRowRequest& kFirst, const ExpertQueueRowRequest& kSecond)
+{
+	return kFirst.iRank < kSecond.iRank;
+}
+
+// Sends what the popup asks for. The synced side checks everything again (CvPlayer::setExpertQueueEntryRank).
+// 1. Experts that are no longer wanted are removed first: their ranks become free, the ranks behind them move up.
+// 2. Then the experts that are added or get a new rank, the smallest rank first: a rank above the next free one becomes the next free one
+//    ("6" while nothing is ranked becomes 1), and a rank another expert has is swapped: that expert takes the old rank of this row.
+// bSchoolOnly: the experts that are added are only for the school of the city iCityID (mode "this city" of the popup)
+static void syncExpertQueueRows(PlayerTypes ePlayer, int iCityID, std::vector<ExpertQueueRowRequest>& aRows, bool bSchoolOnly)
+{
+	const int iSchoolFlag = (s_iExpertQueueMode == EXPERT_QUEUE_MODE_EUROPE) ? CvPlayer::EXPERT_QUEUE_EUROPE_FLAG : (bSchoolOnly ? CvPlayer::EXPERT_QUEUE_SCHOOL_ONLY_FLAG : 0);
+	const CvPlayer& kPlayer = GET_PLAYER(ePlayer);
+	for (uint i = 0; i < aRows.size(); ++i)
+	{
+		ExpertQueueRowRequest& kRow = aRows[i];
+		getExpertQueueRowEntries(kPlayer, iCityID, kRow.eProfession, kRow.eUnit, kRow.iCityPlot, kRow.aiIDs);
+		if (kRow.aiIDs.empty() && kRow.iRank > 0 && kRow.iWanted < 1)
+		{
+			kRow.iWanted = 1; // a rank for a row without experts means one expert
+		}
+		for (int j = (int)kRow.aiIDs.size() - 1; j >= kRow.iWanted; --j)
+		{
+			gDLL->sendPlayerAction(ePlayer, PLAYER_ACTION_EXPERT_QUEUE_REMOVE, kRow.aiIDs[j], -1, -1);
+		}
+	}
+	std::stable_sort(aRows.begin(), aRows.end(), isExpertQueueRowRequestBefore);
+	for (uint i = 0; i < aRows.size(); ++i)
+	{
+		const ExpertQueueRowRequest& kRow = aRows[i];
+		const int iRank = std::max(0, kRow.iRank);
+		for (int j = (int)kRow.aiIDs.size(); j < kRow.iWanted; ++j)
+		{
+			const int iNewRank = (j == 0) ? iRank : 0; // only the first expert of the row gets the rank
+			if (kRow.eProfession != NO_PROFESSION)
+			{
+				// iData3 = 256 * rank + city plot index + 1, plus the flag of the school (see CvPlayer::doAction, PLAYER_ACTION_EXPERT_QUEUE_ADD)
+				gDLL->sendPlayerAction(ePlayer, PLAYER_ACTION_EXPERT_QUEUE_ADD, iCityID, kRow.eProfession, iNewRank * 256 + kRow.iCityPlot + 1 + iSchoolFlag);
+			}
+			else
+			{
+				gDLL->sendPlayerAction(ePlayer, PLAYER_ACTION_EXPERT_QUEUE_ADD_FREE, kRow.eUnit, iCityID, iNewRank + iSchoolFlag);
+			}
+		}
+		if (kRow.iRank >= 0 && !kRow.aiIDs.empty() && kRow.iWanted > 0 && iRank != kPlayer.getExpertQueueEntry(kPlayer.getExpertQueueIndex(kRow.aiIDs[0])).iRank)
+		{
+			gDLL->sendPlayerAction(ePlayer, PLAYER_ACTION_EXPERT_QUEUE_SET_RANK, kRow.aiIDs[0], iRank, -1);
+		}
+	}
+}
+
+// Second spinner of a row: the rank of its first expert. 0 = no rank (the expert waits behind all ranked ones, in the order of entry).
+// The ranks count per school: the ranking is that of the school of this city if it can teach the expert, otherwise the one of the first
+// city that can (see CvPlayer::getExpertQueueRankSchool). A rank in the ranking of another school is marked with a star.
+// The popup cannot react to its spinners while it is open (no change event), so any number up to the highest rank that can exist is
+// offered; conflicts (a rank set twice) and too high ranks are resolved when OK is pressed (syncExpertQueueRows).
+// eRankUnit: the expert of the row (the school depends on it). iRowBound: number of rows of the popup.
+static void addExpertQueuePrioritySpinner(CvPopup* pPopup, const CvPlayer& kPlayer, int iCityID, ProfessionTypes eProfession, UnitTypes eUnit, int iCityPlot, UnitTypes eRankUnit, int iRowBound, bool bSchoolOnly)
+{
+	int iFirstID;
+	int iSchool;
+	const int iRank = getExpertQueueRowRank(kPlayer, iCityID, eProfession, eUnit, iCityPlot, iFirstID, iSchool);
+	if (iSchool == -1)
+	{
+		iSchool = kPlayer.getExpertQueueRankSchool(iCityID, eRankUnit, bSchoolOnly ? iCityID : -1); // (a new entry of the mode "this city" is ranked in the school of this city)
+	}
+	const int iMax = std::max(kPlayer.getExpertQueueMaxRank(iSchool, -1) + iRowBound, iRank);
+	const CvCity* pSchoolCity = kPlayer.getCity(iSchool);
+	const bool bOtherSchool = (iSchool != iCityID && pSchoolCity != NULL);
+	gDLL->getInterfaceIFace()->popupSetBodyString(pPopup, gDLL->getText(bOtherSchool ? "TXT_KEY_EXPERT_QUEUE_PRIORITY_OTHER" : "TXT_KEY_EXPERT_QUEUE_PRIORITY"));
+	gDLL->getInterfaceIFace()->popupCreateSpinBox(pPopup, expertQueuePrioritySpinner(eProfession, eUnit),
+		bOtherSchool ? gDLL->getText("TXT_KEY_EXPERT_QUEUE_PRIORITY_HELP_OTHER", pSchoolCity->getName().GetCString()) : gDLL->getText("TXT_KEY_EXPERT_QUEUE_PRIORITY_HELP"), iRank, 1, iMax, 0);
+}
+// The rows of each section of the request popup are sorted like the choice popup of a graduating student: alphabetically by the name of the expert,
+// the Veteran Infantry first (see wtpEducationEntryLess). Same names: the order of the game data stays.
+static bool isExpertQueueUnitNameBefore(const std::pair<CvWString, int>& kFirst, const std::pair<CvWString, int>& kSecond)
+{
+	const bool bVeteranFirst = (strcmp(GC.getUnitInfo((UnitTypes)kFirst.second).getType(), "UNIT_VETERAN_INFANTRY") == 0);
+	const bool bVeteranSecond = (strcmp(GC.getUnitInfo((UnitTypes)kSecond.second).getType(), "UNIT_VETERAN_INFANTRY") == 0);
+	if (bVeteranFirst != bVeteranSecond)
+	{
+		return bVeteranFirst;
+	}
+	const int iCompare = _wcsicoll(kFirst.first.GetCString(), kSecond.first.GetCString());
+	return iCompare < 0;
+}
+
+// All units in the order of their names (the rows of the popup that show an expert without a job).
+static void getExpertQueueSortedUnits(std::vector<UnitTypes>& aeUnits)
+{
+	std::vector<std::pair<CvWString, int> > aNames;
+	for (UnitTypes eUnit = FIRST_UNIT; eUnit < NUM_UNIT_TYPES; ++eUnit)
+	{
+		aNames.push_back(std::make_pair(CvWString(GC.getUnitInfo(eUnit).getDescription()), (int)eUnit));
+	}
+	std::stable_sort(aNames.begin(), aNames.end(), isExpertQueueUnitNameBefore);
+	aeUnits.clear();
+	for (uint i = 0; i < aNames.size(); ++i)
+	{
+		aeUnits.push_back((UnitTypes)aNames[i].second);
+	}
+}
+
+// All jobs in the order of the names of their experts (the rows of the first section). Jobs without an expert come last.
+static bool isExpertQueueProfessionNameBefore(const std::pair<CvWString, int>& kFirst, const std::pair<CvWString, int>& kSecond)
+{
+	return isExpertQueueUnitNameBefore(std::make_pair(kFirst.first, kFirst.second / 10000), std::make_pair(kSecond.first, kSecond.second / 10000));
+}
+
+static void getExpertQueueSortedProfessions(const CvPlayer& kPlayer, std::vector<ProfessionTypes>& aeProfessions)
+{
+	std::vector<std::pair<CvWString, int> > aNames;
+	std::vector<ProfessionTypes> aeNoExpert;
+	for (ProfessionTypes eProfession = FIRST_PROFESSION; eProfession < NUM_PROFESSION_TYPES; ++eProfession)
+	{
+		const UnitTypes eExpert = kPlayer.getExpertUnitForProfession(eProfession);
+		if (eExpert == NO_UNIT)
+		{
+			aeNoExpert.push_back(eProfession);
+		}
+		else
+		{
+			// (the number of the job is kept in a second list: the sort key of a pair is the name, the value the unit)
+			aNames.push_back(std::make_pair(CvWString(GC.getUnitInfo(eExpert).getDescription()), (int)eExpert * 10000 + (int)eProfession));
+		}
+	}
+	std::stable_sort(aNames.begin(), aNames.end(), isExpertQueueProfessionNameBefore);
+	aeProfessions.clear();
+	for (uint i = 0; i < aNames.size(); ++i)
+	{
+		aeProfessions.push_back((ProfessionTypes)(aNames[i].second % 10000));
+	}
+	aeProfessions.insert(aeProfessions.end(), aeNoExpert.begin(), aeNoExpert.end());
+}
+// expert queue - end
 
 // Public Functions...
 
@@ -455,9 +673,12 @@ void CvDLLButtonPopup::OnAltExecute(CvPopup& popup, const PopupReturn& popupRetu
 }
 
 
+static void wtpPopupCenterEvent(); // WTP: see launchButtonPopup
+
 void CvDLLButtonPopup::OnEscape(CvPopup& popup, CvPopupInfo &info)
 {
 	CxDesyncMonitor StartAsyncExecution;
+	wtpPopupCenterEvent();
 
 	PopupButtonContainerBase* container = PopupButtonContainerBase::getNew(info.getButtonPopupType());
 	if (container != NULL)
@@ -467,6 +688,10 @@ void CvDLLButtonPopup::OnEscape(CvPopup& popup, CvPopupInfo &info)
 		return;
 	}
 
+	if (info.getButtonPopupType() == BUTTONPOPUP_CHOOSE_PROFESSION)
+	{
+		WtpProfessionBatch::end();
+	}
 	switch (info.getButtonPopupType())
 	{
 	case BUTTONPOPUP_CHOOSE_PROFESSION:
@@ -493,6 +718,8 @@ void CvDLLButtonPopup::OnEscape(CvPopup& popup, CvPopupInfo &info)
 	case BUTTONPOPUP_CONFIRMCOMMAND:
 	case BUTTONPOPUP_ACHIEVEMENTS: //closing achievement window with escape
 	case BUTTONPOPUP_GOTO_MENU:		// TAC - Goto Menu - koma13
+	case BUTTONPOPUP_TRANSPORT_TO_MENU: // WTP: closed with ESC like the go-to menu
+	case BUTTONPOPUP_ASSIGN_JOB_MENU: // WTP: closed with ESC like the go-to menu (report of a player 2026-12-22)
 	case BUTTONPOPUP_CHOOSE_CITY_PLOT_YIELD:
 		gDLL->getInterfaceIFace()->popupSetAsCancelled(&popup);
 		break;
@@ -502,9 +729,78 @@ void CvDLLButtonPopup::OnEscape(CvPopup& popup, CvPopupInfo &info)
 }
 
 
+// WTP: the go-to menu (TAC Goto Menu) sends a unit that the travel automation of "Transport to City / Plot" can take (a colonist or soldier of a player
+// with an automated transport: it walks, or the transport takes it, so colonies on other islands can be reached too) with that automation to a colony or a
+// waypoint on land. (user 2026-12-22) Several selected units go with it as well when every one of them can be taken: the group falls apart, every unit travels
+// alone and plans its own way (CvSelectionGroup::pushMission). A ship, a group with a unit that cannot travel so, or a unit without an automated transport of
+// the player gets the regular go-to order. Used by launchGotoMenuPopup (which targets are listed), by the button of the menu (BUTTONPOPUP_GOTO_MENU) and by the
+// question whether a new unit goes to the waypoint of its colony (WTP_UNIT_WAYPOINT_POPUP); the waypoint lists of Python do the same (sendUnitToPlot).
+static bool wtpGotoMenuUsesTransport(const CvUnit* pUnit, const CvPlot* pTarget)
+{
+	if (pUnit == NULL || pTarget == NULL || pTarget->isWater() || pUnit->getGroup() == NULL || !pUnit->canTransportTo())
+	{
+		return false;
+	}
+	for (CLLNode<IDInfo>* pUnitNode = pUnit->getGroup()->headUnitNode(); pUnitNode != NULL; pUnitNode = pUnit->getGroup()->nextUnitNode(pUnitNode))
+	{
+		const CvUnit* const pLoopUnit = ::getUnit(pUnitNode->m_data);
+		if (pLoopUnit != NULL && !pLoopUnit->canTransportTo())
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+// WTP: the students that got their specialty with the shift key (city id, unit id): the task is only sent (the game executes it a moment later), the popups of these
+// students are queued already and must not appear (CvDLLButtonPopup::launchEducationPopup takes a student out of the list when its popup comes)
+static std::set<std::pair<int, int> > s_aEducatedByShift;
+
+// WTP: the other students of the colony of the popup that have finished their education and wait for a specialty (the popup of the specialty has not been
+// answered yet) get the specialty that was chosen with the shift key, as long as the gold of the player is enough (every price is taken from the gold that
+// is left); the popups of these students that are still waiting are closed without a question (CvDLLButtonPopup::launchEducationPopup: the student is gone then)
+static void wtpEducateWaitingStudents(int iChosenCityId, int iChosenUnitId, UnitTypes eUnit)
+{
+	CvPlayer& kPlayer = GET_PLAYER(GC.getGameINLINE().getActivePlayer());
+	CvCity* pChosenCity = kPlayer.getCity(iChosenCityId);
+	if (pChosenCity == NULL)
+	{
+		return;
+	}
+	// (the first student pays its price already)
+	const int iPrice = pChosenCity->getSpecialistTuition(eUnit);
+	if (iPrice < 0)
+	{
+		return;
+	}
+	int iGold = kPlayer.getGold() - iPrice;
+	const int iThreshold = pChosenCity->educationThreshold();
+	// (the ids first: the units of the colony change when a student is educated)
+	std::vector<int> aiStudents;
+	for (int i = 0; i < pChosenCity->getPopulation(); ++i)
+	{
+		CvUnit* pStudent = pChosenCity->getPopulationUnitByIndex(i);
+		if (pStudent != NULL && pStudent->getYieldStored() >= iThreshold && pStudent->getID() != iChosenUnitId)
+		{
+			aiStudents.push_back(pStudent->getID());
+		}
+	}
+	for (size_t i = 0; i < aiStudents.size(); ++i)
+	{
+		if (iPrice > iGold)
+		{
+			return;
+		}
+		iGold -= iPrice;
+		s_aEducatedByShift.insert(std::make_pair(pChosenCity->getID(), aiStudents[i]));
+		gDLL->sendDoTask(pChosenCity->getID(), TASK_EDUCATE, aiStudents[i], eUnit, false, false, false, false);
+	}
+}
+
 void CvDLLButtonPopup::OnOkClicked(CvPopup* pPopup, PopupReturn *pPopupReturn, CvPopupInfo &info)
 {
 	CxDesyncMonitor StartAsyncExecution;
+	wtpPopupCenterEvent();
 
 	PopupButtonContainerBase* container = PopupButtonContainerBase::getNew(info.getButtonPopupType());
 	if (container != NULL)
@@ -700,6 +996,65 @@ void CvDLLButtonPopup::OnOkClicked(CvPopup* pPopup, PopupReturn *pPopupReturn, C
 		break;
 
 	case BUTTONPOPUP_CHOOSEPRODUCTION:
+		if (info.getData2() == WTP_BUY_MATERIALS_POPUP)
+		{
+			// WTP: the panel of the missing materials: 0 = buy, 1 = examine settlement
+			if (pPopupReturn->getButtonClicked() == 0)
+			{
+				gDLL->sendDoTask(info.getData1(), TASK_HURRY, NO_HURRY, 1, false, false, false, false); // 1: only the materials
+			}
+			else if (pPopupReturn->getButtonClicked() == 1)
+			{
+				CvCity* pBuyCity = GET_PLAYER(GC.getGameINLINE().getActivePlayer()).getCity(info.getData1());
+				if (pBuyCity != NULL)
+				{
+					gDLL->getInterfaceIFace()->selectCity(pBuyCity, true);
+				}
+			}
+			break;
+		}
+		if (info.getData2() == WTP_UNIT_WAYPOINT_POPUP)
+		{
+			// WTP: a unit that was created in a colony with a waypoint: 0 = it goes there
+			CvPlayer& kUnitWpPlayer = GET_PLAYER(GC.getGameINLINE().getActivePlayer());
+			CvUnit* pWpUnit = kUnitWpPlayer.getUnit(info.getData1());
+			const CvPlot* pWpTarget = kUnitWpPlayer.getNativeWaypointPlot(info.getData3());
+			if (pPopupReturn->getButtonClicked() == 0 && pWpUnit != NULL && pWpTarget != NULL)
+			{
+				// WTP: with the travel automation of "Transport to City / Plot" where possible (wtpGotoMenuUsesTransport), else the regular order
+				const bool bWpTransport = wtpGotoMenuUsesTransport(pWpUnit, pWpTarget);
+				gDLL->sendPushMission(pWpUnit->getID(), bWpTransport ? MISSION_TRANSPORT_TO : MISSION_MOVE_TO, pWpTarget->getX_INLINE(), pWpTarget->getY_INLINE(), 0, false);
+			}
+			break;
+		}
+		if (info.getData2() == WTP_NATIVE_WAYPOINT_POPUP)
+		{
+			// WTP: waypoint of a native settlement: button = id of the city, WTP_NATIVE_WAYPOINT_REMOVE = remove, -1 = cancel
+			const int iButton = pPopupReturn->getButtonClicked();
+			CvPlayer& kWpPlayer = GET_PLAYER(GC.getGameINLINE().getActivePlayer());
+			if (iButton == WTP_NATIVE_WAYPOINT_REMOVE)
+			{
+				kWpPlayer.setNativeWaypoint(info.getData1(), -1);
+			}
+			else if (iButton >= WP_BUTTON_BASE)
+			{
+				// a waypoint of the player on the map: WP_BUTTON_BASE + x * 1000 + y
+				const CvPlot* pWpPlot = GC.getMap().plotINLINE((iButton - WP_BUTTON_BASE) / 1000, (iButton - WP_BUTTON_BASE) % 1000);
+				if (pWpPlot != NULL)
+				{
+					kWpPlayer.setNativeWaypoint(info.getData1(), CvPlayer::WAYPOINT_PLOT_BASE + GC.getMap().plotNumINLINE(pWpPlot->getX_INLINE(), pWpPlot->getY_INLINE()));
+				}
+			}
+			else if (iButton >= 0 && kWpPlayer.getCity(iButton) != NULL)
+			{
+				kWpPlayer.setNativeWaypoint(info.getData1(), iButton);
+			}
+			// back to the advisor (the tab it came from: natives or general)
+			CvPopupInfo* pAdvisor = new CvPopupInfo(BUTTONPOPUP_PYTHON_SCREEN);
+			pAdvisor->setText(L"showDomesticAdvisor");
+			gDLL->getInterfaceIFace()->addPopup(pAdvisor, GC.getGameINLINE().getActivePlayer(), true);
+			break;
+		}
 		iExamineCityID = 0;
 		iExamineCityID = std::max(iExamineCityID, GC.getNumUnitInfos());
 		iExamineCityID = std::max(iExamineCityID, GC.getNumBuildingInfos());
@@ -710,6 +1065,27 @@ void CvDLLButtonPopup::OnOkClicked(CvPopup* pPopup, PopupReturn *pPopupReturn, C
 			if (pCity != NULL)
 			{
 				gDLL->getInterfaceIFace()->selectCity(pCity, true);
+			}
+		}
+		else if (pPopupReturn->getButtonClicked() == iExamineCityID + 1)
+		{
+			// WTP: buy the missing materials: the project goes back on the order queue and is hurried with gold
+			const HurryTypes eBuyHurry = (HurryTypes)GC.getInfoTypeForString("HURRY_GOLD");
+			if (eBuyHurry != NO_HURRY)
+			{
+				if ((OrderTypes)info.getData2() == ORDER_TRAIN)
+				{
+					gDLL->sendDoTask(info.getData1(), TASK_PUSH_TRAIN_UNIT, info.getData3(), NO_UNITAI, false, false, false, false);
+				}
+				else if ((OrderTypes)info.getData2() == ORDER_CONSTRUCT)
+				{
+					gDLL->sendDoTask(info.getData1(), TASK_PUSH_CONSTRUCT_BUILDING, info.getData3(), -1, false, false, false, false);
+				}
+				else
+				{
+					break;
+				}
+				gDLL->sendDoTask(info.getData1(), TASK_HURRY, eBuyHurry, 1, false, false, false, false); // 1: only the materials
 			}
 		}
 		break;
@@ -754,9 +1130,26 @@ void CvDLLButtonPopup::OnOkClicked(CvPopup* pPopup, PopupReturn *pPopupReturn, C
 				gDLL->getInterfaceIFace()->addPopup(pInfo, GC.getGameINLINE().getActivePlayer(), false, true);
 			}
 		}
+		else if (pPopupReturn->getButtonClicked() == GC.getNumUnitInfos() + 1)
+		{
+			// WTP: ask again at the end of the turn (expert queue: "wait one turn" - the student keeps studying, the queue is checked again next turn)
+			WtpDeferredEducation::add(info.getData1(), info.getData2());
+		}
+		else if (pPopupReturn->getButtonClicked() == GC.getNumUnitInfos() + 2)
+		{
+			// expert queue: "select from the expert queue" - same city and student
+			CvPopupInfo* pInfo = new CvPopupInfo(BUTTONPOPUP_EXPERT_QUEUE_PICK, info.getData1(), info.getData2());
+			gDLL->getInterfaceIFace()->addPopup(pInfo, GC.getGameINLINE().getActivePlayer(), true, true);
+		}
 		else if (pPopupReturn->getButtonClicked() >= 0)
 		{
 			gDLL->sendDoTask(info.getData1(), TASK_EDUCATE, info.getData2(), pPopupReturn->getButtonClicked(), false, false, false, false);
+			// WTP: with the shift key all the other students of this colony that are waiting for their specialty get the same specialty
+			// (a popup of the game does not pass the shift key on to gDLL->shiftKey(): the state of the key is asked from Windows)
+			if (gDLL->shiftKey() || (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0)
+			{
+				wtpEducateWaitingStudents(info.getData1(), info.getData2(), (UnitTypes)pPopupReturn->getButtonClicked());
+			}
 		}
 		break;
 
@@ -1022,6 +1415,10 @@ void CvDLLButtonPopup::OnOkClicked(CvPopup* pPopup, PopupReturn *pPopupReturn, C
 		break;
 
 	case BUTTONPOPUP_CHOOSE_PROFESSION:
+		if (pPopupReturn->getButtonClicked() == -1 || pPopupReturn->getButtonClicked() == -2 || pPopupReturn->getButtonClicked() >= GC.getNumProfessionInfos())
+		{
+			WtpProfessionBatch::end(); // (no profession was chosen: the group of selected units is over)
+		}
 		if (pPopupReturn->getButtonClicked() == -1)
 		{
 			gDLL->sendDoTask(info.getData1(), TASK_SET_CITIZEN_AUTOMATED, info.getData2(), pPopupReturn->getButtonClicked(), false, false, false, false);
@@ -1037,6 +1434,11 @@ void CvDLLButtonPopup::OnOkClicked(CvPopup* pPopup, PopupReturn *pPopupReturn, C
 			if (GET_PLAYER(GC.getGameINLINE().getActivePlayer()).getUnit(info.getData2()) != NULL)
 			{
 				gDLL->sendDoCommand(info.getData2(), COMMAND_PROFESSION, pPopupReturn->getButtonClicked(), -1, false);
+				// WTP: several selected units: the others get the same profession as far as the colony has free places for it
+				// (with the shift key and only one selected unit: all units of the plot of the same kind, see WtpProfessionBatch::apply; a popup of the game does not pass
+				// the shift key on to gDLL->shiftKey())
+				WtpProfessionBatch::apply(info.getData1(), info.getData2(), (ProfessionTypes)pPopupReturn->getButtonClicked(), info.getData3(),
+					gDLL->shiftKey() || (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0);
 			}
 			else if (GET_PLAYER(GC.getGameINLINE().getActivePlayer()).getEuropeUnitById(info.getData2()) != NULL)
 			{
@@ -1190,6 +1592,10 @@ void CvDLLButtonPopup::OnOkClicked(CvPopup* pPopup, PopupReturn *pPopupReturn, C
 						const bool bExport          = (pPopupReturn->getCheckboxBitfield(eExportYield) & 0x01);
 						const bool bMaintainImport  = (pPopupReturn->getCheckboxBitfield(eYield)       & 0x02);
 						const bool bAutoExport      = (pPopupReturn->getCheckboxBitfield(eExportYield) & 0x02);
+						// WTP: land only / sea only (bit 1 = land, bit 2 = sea)
+						// the popup has no land / sea checkboxes: the settings made in the new window stay as they are
+						const int iImportDomains    = pCity->getImportDomains(eYield);
+						const int iExportDomains    = pCity->getExportDomains(eYield);
 						const int iImportLimitLevel =  pPopupReturn->getSpinnerWidgetValue(eYield);
 						const int iMaintainLevel    =  pPopupReturn->getSpinnerWidgetValue(eExportYield);
 
@@ -1198,6 +1604,8 @@ void CvDLLButtonPopup::OnOkClicked(CvPopup* pPopup, PopupReturn *pPopupReturn, C
 							|| bExport != pCity->isExport(eYield)
 							|| bMaintainImport != pCity->getImportsMaintain(eYield)
 							|| bAutoExport != pCity->isAutoExport(eYield) // auto traderoute - Nightinggale
+							|| iImportDomains != pCity->getImportDomains(eYield)
+							|| iExportDomains != pCity->getExportDomains(eYield)
 							|| iMaintainLevel != pCity->getMaintainLevel(eYield)
 							|| iImportLimitLevel != pCity->getImportsLimit(eYield) // R&R mod, vetiarvind, max yield import limit
 							)
@@ -1210,7 +1618,7 @@ void CvDLLButtonPopup::OnOkClicked(CvPopup* pPopup, PopupReturn *pPopupReturn, C
 							buffer.iImportLimitLevel = iImportLimitLevel;
 							buffer.iMaintainLevel    = iMaintainLevel;
 
-							gDLL->sendDoTask(info.getData1(), TASK_YIELD_TRADEROUTE, eYield, buffer.iNetwork, bImport, bExport, bMaintainImport, bAutoExport);
+							gDLL->sendDoTask(info.getData1(), TASK_YIELD_TRADEROUTE, (int)eYield | (iImportDomains << 8) | (iExportDomains << 10), buffer.iNetwork, bImport, bExport, bMaintainImport, bAutoExport);
 						}
 						// R&R mod, vetiarvind, max yield import limit - end
 						// transport feeder - end - Nightinggale
@@ -1236,6 +1644,82 @@ void CvDLLButtonPopup::OnOkClicked(CvPopup* pPopup, PopupReturn *pPopupReturn, C
 		break;
 
 	// Teacher List - start - Nightinggale
+	// expert queue - start
+	case BUTTONPOPUP_EXPERT_QUEUE_PICK:
+		if (pPopupReturn->getButtonClicked() == MAX_INT)
+		{
+			// back to the normal education choice
+			CvPopupInfo* pInfo = new CvPopupInfo(BUTTONPOPUP_CHOOSE_EDUCATION, info.getData1(), info.getData2());
+			gDLL->getInterfaceIFace()->addPopup(pInfo, GC.getGameINLINE().getActivePlayer(), true, true);
+		}
+		else if (pPopupReturn->getButtonClicked() >= 0)
+		{
+			// button ID = queue entry ID; the synced side checks everything again
+			gDLL->sendPlayerAction(GC.getGameINLINE().getActivePlayer(), PLAYER_ACTION_EXPERT_QUEUE_EDUCATE, info.getData1(), info.getData2(), pPopupReturn->getButtonClicked());
+		}
+		break;
+
+	case BUTTONPOPUP_EXPERT_QUEUE_JOB:
+		if (!info.getOption1())
+		{
+			handleExpertQueueQuickMenu(pPopupReturn, info); // WTP: quick menu of a job
+			break;
+		}
+		{
+			// Make the queue entries for this job spot match the spinners: add missing ones, remove the newest extra ones,
+			// and put the first entry of a row at the place of its priority spinner.
+			const PlayerTypes ePlayer = GC.getGameINLINE().getActivePlayer();
+			const CvPlayer& kPlayer = GET_PLAYER(ePlayer);
+			const CvCity* pCity = kPlayer.getCity(info.getData1());
+			if (pCity == NULL)
+			{
+				break;
+			}
+			const int iCityPlot = info.getData3(); // -1 for building jobs
+			std::vector<ExpertQueueRowRequest> aRows;
+			for (ProfessionTypes eProfession = FIRST_PROFESSION; eProfession < NUM_PROFESSION_TYPES; ++eProfession)
+			{
+				const int iWanted = pPopupReturn->getSpinnerWidgetValue(expertQueueCountSpinner(eProfession, NO_UNIT));
+				if (iWanted < 0)
+				{
+					continue; // no spinner for this job (widgets that don't exist read -1)
+				}
+				ExpertQueueRowRequest kRow;
+				kRow.eProfession = eProfession;
+				kRow.eUnit = NO_UNIT;
+				kRow.iCityPlot = iCityPlot;
+				kRow.iWanted = iWanted;
+				kRow.iRank = pPopupReturn->getSpinnerWidgetValue(expertQueuePrioritySpinner(eProfession, NO_UNIT));
+				aRows.push_back(kRow);
+			}
+			// experts without a job (school, stockade/fort): spinner index NUM_PROFESSION_TYPES + unit
+			for (UnitTypes eUnit = FIRST_UNIT; eUnit < NUM_UNIT_TYPES; ++eUnit)
+			{
+				const int iWanted = pPopupReturn->getSpinnerWidgetValue(expertQueueCountSpinner(NO_PROFESSION, eUnit));
+				if (iWanted < 0)
+				{
+					continue;
+				}
+				ExpertQueueRowRequest kRow;
+				kRow.eProfession = NO_PROFESSION;
+				kRow.eUnit = eUnit;
+				kRow.iCityPlot = -1;
+				kRow.iWanted = iWanted;
+				kRow.iRank = pPopupReturn->getSpinnerWidgetValue(expertQueuePrioritySpinner(NO_PROFESSION, eUnit));
+				aRows.push_back(kRow);
+			}
+			syncExpertQueueRows(ePlayer, pCity->getID(), aRows, s_iExpertQueueMode == EXPERT_QUEUE_MODE_CITY);
+			if (pPopupReturn->getButtonClicked() == EXPERT_QUEUE_TOGGLE_BUTTON)
+			{
+				// next mode (all schools, the school of this city, buy in Europe): the same popup again (the settings above are already sent)
+				s_iExpertQueueMode = (s_iExpertQueueMode + 1) % NUM_EXPERT_QUEUE_MODES;
+				CvPopupInfo* pReopen = new CvPopupInfo(BUTTONPOPUP_EXPERT_QUEUE_JOB, info.getData1(), info.getData2(), info.getData3(), 0, true);
+				gDLL->getInterfaceIFace()->addPopup(pReopen, ePlayer, true, true);
+			}
+		}
+		break;
+	// expert queue - end
+
 	case BUTTONPOPUP_TEACHER_LIST:
 		{
 			CvPlayer& kPlayer = GET_PLAYER(GC.getGameINLINE().getActivePlayer());
@@ -1423,13 +1907,29 @@ void CvDLLButtonPopup::OnOkClicked(CvPopup* pPopup, PopupReturn *pPopupReturn, C
 
 	// TAC - Goto Menu - koma13 - START
 	case BUTTONPOPUP_GOTO_MENU:
-		if (pPopupReturn->getButtonClicked() >= 0)
+		if (pPopupReturn->getButtonClicked() >= WP_BUTTON_BASE)
+		{
+			// WTP: a waypoint (the number is WP_BUTTON_BASE + x * 1000 + y); with the travel automation of "Transport to Plot" where possible (wtpGotoMenuUsesTransport)
+			const int iWpCode = pPopupReturn->getButtonClicked() - WP_BUTTON_BASE;
+			const bool bTransport = wtpGotoMenuUsesTransport(GET_PLAYER(GC.getGameINLINE().getActivePlayer()).getUnit(info.getData1()), GC.getMap().plotINLINE(iWpCode / 1000, iWpCode % 1000));
+			gDLL->sendPushMission(info.getData1(), bTransport ? MISSION_TRANSPORT_TO : MISSION_MOVE_TO, iWpCode / 1000, iWpCode % 1000, 0, false);
+		}
+		else if (pPopupReturn->getButtonClicked() >= 0)
 		{
 			CvCity* pCity = GET_PLAYER(GC.getGameINLINE().getActivePlayer()).getCity(pPopupReturn->getButtonClicked());
 			if (pCity != NULL)
 			{
-				gDLL->sendPushMission(info.getData1(), MISSION_MOVE_TO, pCity->getX(), pCity->getY(), 0, false);
+				// WTP: with the travel automation of "Transport to City" where possible (wtpGotoMenuUsesTransport)
+				const bool bTransport = wtpGotoMenuUsesTransport(GET_PLAYER(GC.getGameINLINE().getActivePlayer()).getUnit(info.getData1()), pCity->plot());
+				gDLL->sendPushMission(info.getData1(), bTransport ? MISSION_TRANSPORT_TO : MISSION_MOVE_TO, pCity->getX(), pCity->getY(), 0, false);
 			}
+		}
+		else if (pPopupReturn->getButtonClicked() == -5)
+		{
+			// WTP: "Set waypoint...": the unit is selected and the next order to move of it is saved as a waypoint (python)
+			CyArgsList argsListWp;
+			argsListWp.add(info.getData1());
+			gDLL->getPythonIFace()->callFunction(PYScreensModule, "startGotoWaypointMode", argsListWp.makeFunctionArgs());
 		}
 		else if (pPopupReturn->getButtonClicked() == -2)
 		{
@@ -1536,6 +2036,30 @@ void CvDLLButtonPopup::OnFocus(CvPopup* pPopup, CvPopupInfo &info)
 	switch (info.getButtonPopupType())
 	{
 	case BUTTONPOPUP_CHOOSEPRODUCTION:
+		if (info.getData2() == WTP_BUY_MATERIALS_POPUP)
+		{
+			// WTP: the buy panel is wanted while the city is producing; the view jumps to the city as for the popup of a finished project
+			CvCity* pBuyCity = GET_PLAYER(GC.getGameINLINE().getActivePlayer()).getCity(info.getData1());
+			if (pBuyCity != NULL)
+			{
+				gDLL->getInterfaceIFace()->lookAtCityOffset(pBuyCity->getID());
+			}
+			break;
+		}
+		if (info.getData2() == WTP_UNIT_WAYPOINT_POPUP)
+		{
+			// WTP: the view jumps to the colony where the unit was born
+			const CvPlot* pBornPlot = GC.getMap().plotByIndexINLINE(info.getData3());
+			if (pBornPlot != NULL && pBornPlot->isCity())
+			{
+				gDLL->getInterfaceIFace()->lookAtCityOffset(pBornPlot->getPlotCity()->getID());
+			}
+			break;
+		}
+		if (info.getData2() == WTP_NATIVE_WAYPOINT_POPUP)
+		{
+			break; // WTP: the waypoint popup is wanted while the city is producing
+		}
 		{
 			PlayerTypes ePlayer = GC.getGameINLINE().getActivePlayer();
 			CvCity* pCity = GET_PLAYER(ePlayer).getCity(info.getData1());
@@ -1614,9 +2138,570 @@ void CvDLLButtonPopup::OnFocus(CvPopup* pPopup, CvPopupInfo &info)
 }
 
 // returns false if popup is not launched
+// WTP: POPUPS IN THE MIDDLE OF THE SCREEN (player option, off by default; idea: Col4Dragger by Barra). The game puts the multipurpose popups (go to,
+// profession, events, texts...) at the top right of the screen; the place is fixed in the exe, but the window can be dragged at its upper border. So that
+// is done here: after a popup was opened, its golden upper border is looked for at its fixed place, and the window is dragged to the middle with one
+// uninterrupted series of mouse inputs whose last one puts the cursor on the first line that can be clicked. The game does not tell where that is, so it
+// is read from the picture of the window (before the drag, so nothing has to be waited for): the lines of text are searched, the likely one is taken, and
+// the game colors the line under the cursor golden if it can be clicked (otherwise the next line is tried). It only concerns the own screen (no game data).
+// The numbers were measured at 2560x1440, 1920x1080 and 1280x720; the size of the popup and its distance to the right border are the same there.
+#ifndef MOUSEEVENTF_VIRTUALDESK
+#define MOUSEEVENTF_VIRTUALDESK 0x4000
+#endif
+#ifndef SM_XVIRTUALSCREEN
+#define SM_XVIRTUALSCREEN 76
+#define SM_YVIRTUALSCREEN 77
+#define SM_CXVIRTUALSCREEN 78
+#define SM_CYVIRTUALSCREEN 79
+#endif
+
+static const int WTP_POPUP_BORDER_Y = 79; // the row of the golden border
+static const int WTP_POPUP_MIDDLE_FROM_RIGHT = 231; // the middle of a popup of the usual width (400), counted from the right border of the screen
+static const int WTP_POPUP_MAX_TRIES = 6;
+static const int WTP_POPUP_MIN_BORDER = 250; // so many pixels of a row have the color of the border: it is the border (386 at the usual width)
+static const int WTP_POPUP_MAX_LINES = 14; // so many lines are tried at most
+static const DWORD WTP_POPUP_LOOK_MS = 10; // the time between two looks while something is expected (in fact: every frame)
+static const DWORD WTP_POPUP_FIND_MS = 300; // so long the dragged popup is looked for at its new place
+static const DWORD WTP_POPUP_LINE_MS = 80; // so long a line has time to turn golden
+
+enum WtpPopupPhases
+{
+	WTP_POPUP_PHASE_WAIT, // look for a new popup at the top right
+	WTP_POPUP_PHASE_FIND, // it was dragged: look for it at its new place
+	WTP_POPUP_PHASE_LINE, // the cursor is on a line: is it golden?
+};
+
+struct WtpPopupLine
+{
+	int iTop; // (client coordinates)
+	int iLeft;
+	int iRight;
+	bool bIndented; // not at the left border as the headline and the text: a line with a symbol or a button in the middle
+};
+
+// a part of the screen (the functions of gdi32 from the loaded library: the DLL is not linked with it)
+class WtpScreenPart
+{
+public:
+	WtpScreenPart() : m_iX(0), m_iY(0), m_iWidth(0), m_iHeight(0) {}
+
+	bool capture(HWND hWnd, int iX, int iY, int iWidth, int iHeight)
+	{
+		typedef HDC (WINAPI *CreateDCFunction)(HDC);
+		typedef HBITMAP (WINAPI *CreateBitmapFunction)(HDC, int, int);
+		typedef HGDIOBJ (WINAPI *SelectFunction)(HDC, HGDIOBJ);
+		typedef BOOL (WINAPI *BitBltFunction)(HDC, int, int, int, int, HDC, int, int, DWORD);
+		typedef int (WINAPI *GetBitsFunction)(HDC, HBITMAP, UINT, UINT, LPVOID, LPBITMAPINFO, UINT);
+		typedef BOOL (WINAPI *DeleteObjectFunction)(HGDIOBJ);
+		typedef BOOL (WINAPI *DeleteDCFunction)(HDC);
+
+		m_iWidth = 0;
+		m_iHeight = 0;
+		HMODULE hGdi = GetModuleHandleA("gdi32.dll");
+		if (hGdi == NULL || iWidth <= 0 || iHeight <= 0)
+		{
+			return false;
+		}
+		CreateDCFunction pCreateDC = (CreateDCFunction)GetProcAddress(hGdi, "CreateCompatibleDC");
+		CreateBitmapFunction pCreateBitmap = (CreateBitmapFunction)GetProcAddress(hGdi, "CreateCompatibleBitmap");
+		SelectFunction pSelect = (SelectFunction)GetProcAddress(hGdi, "SelectObject");
+		BitBltFunction pBitBlt = (BitBltFunction)GetProcAddress(hGdi, "BitBlt");
+		GetBitsFunction pGetBits = (GetBitsFunction)GetProcAddress(hGdi, "GetDIBits");
+		DeleteObjectFunction pDeleteObject = (DeleteObjectFunction)GetProcAddress(hGdi, "DeleteObject");
+		DeleteDCFunction pDeleteDC = (DeleteDCFunction)GetProcAddress(hGdi, "DeleteDC");
+		if (pCreateDC == NULL || pCreateBitmap == NULL || pSelect == NULL || pBitBlt == NULL || pGetBits == NULL || pDeleteObject == NULL || pDeleteDC == NULL)
+		{
+			return false;
+		}
+		POINT pt = { iX, iY };
+		if (!ClientToScreen(hWnd, &pt))
+		{
+			return false;
+		}
+		HDC hScreen = GetDC(NULL);
+		if (hScreen == NULL)
+		{
+			return false;
+		}
+		bool bDone = false;
+		HDC hMemory = pCreateDC(hScreen);
+		HBITMAP hBitmap = pCreateBitmap(hScreen, iWidth, iHeight);
+		if (hMemory != NULL && hBitmap != NULL)
+		{
+			HGDIOBJ hOld = pSelect(hMemory, hBitmap);
+			const bool bCopied = (pBitBlt(hMemory, 0, 0, iWidth, iHeight, hScreen, pt.x, pt.y, SRCCOPY) != 0);
+			pSelect(hMemory, hOld);
+			if (bCopied)
+			{
+				BITMAPINFO kInfo;
+				ZeroMemory(&kInfo, sizeof(kInfo));
+				kInfo.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+				kInfo.bmiHeader.biWidth = iWidth;
+				kInfo.bmiHeader.biHeight = -iHeight; // (the first row is the upper one)
+				kInfo.bmiHeader.biPlanes = 1;
+				kInfo.bmiHeader.biBitCount = 32;
+				kInfo.bmiHeader.biCompression = BI_RGB;
+				m_auiPixels.resize(iWidth * iHeight);
+				bDone = (pGetBits(hScreen, hBitmap, 0, iHeight, &m_auiPixels[0], &kInfo, DIB_RGB_COLORS) == iHeight);
+			}
+		}
+		if (hBitmap != NULL)
+		{
+			pDeleteObject(hBitmap);
+		}
+		if (hMemory != NULL)
+		{
+			pDeleteDC(hMemory);
+		}
+		ReleaseDC(NULL, hScreen);
+		if (bDone)
+		{
+			m_iX = iX;
+			m_iY = iY;
+			m_iWidth = iWidth;
+			m_iHeight = iHeight;
+		}
+		return bDone;
+	}
+
+	int getLeft() const { return m_iX; }
+	int getTop() const { return m_iY; }
+	int getRight() const { return m_iX + m_iWidth; } // (the first column / row behind it)
+	int getBottom() const { return m_iY + m_iHeight; }
+
+	// (client coordinates; outside of the part: no)
+	bool isColor(int iX, int iY, int iRed, int iGreen, int iBlue, int iRange) const
+	{
+		if (!isInside(iX, iY))
+		{
+			return false;
+		}
+		const DWORD uiPixel = getPixel(iX, iY);
+		return abs((int)((uiPixel >> 16) & 0xFF) - iRed) <= iRange && abs((int)((uiPixel >> 8) & 0xFF) - iGreen) <= iRange && abs((int)(uiPixel & 0xFF) - iBlue) <= iRange;
+	}
+
+	// text and symbols are bright, the map behind the window is darkened
+	bool isBright(int iX, int iY) const
+	{
+		if (!isInside(iX, iY))
+		{
+			return false;
+		}
+		const DWORD uiPixel = getPixel(iX, iY);
+		return ((uiPixel >> 16) & 0xFF) >= 185 || ((uiPixel >> 8) & 0xFF) >= 185;
+	}
+
+	// is the golden border of a popup in this row? From where to where
+	bool isBorderRow(int iY, int& iFrom, int& iTo) const
+	{
+		int iCount = 0;
+		for (int iX = getLeft(); iX < getRight(); ++iX)
+		{
+			if (isColor(iX, iY, 150, 101, 51, 2))
+			{
+				if (iCount == 0)
+				{
+					iFrom = iX;
+				}
+				iTo = iX;
+				++iCount;
+			}
+		}
+		return iCount >= WTP_POPUP_MIN_BORDER;
+	}
+
+private:
+	bool isInside(int iX, int iY) const { return iX >= m_iX && iY >= m_iY && iX < m_iX + m_iWidth && iY < m_iY + m_iHeight; }
+	DWORD getPixel(int iX, int iY) const { return m_auiPixels[(iY - m_iY) * m_iWidth + (iX - m_iX)]; }
+
+	std::vector<DWORD> m_auiPixels;
+	int m_iX;
+	int m_iY;
+	int m_iWidth;
+	int m_iHeight;
+};
+
+static bool s_bWtpPopupCenter = false;
+static bool s_bWtpPopupDone = false; // this popup was moved (or it did not work): nothing more until the next popup
+static WtpPopupPhases s_eWtpPopupPhase = WTP_POPUP_PHASE_WAIT;
+static int s_iWtpPopupTries = 0;
+static DWORD s_dwWtpPopupPhase = 0; // when the phase (or the line) began
+static int s_iWtpPopupTop = 0; // where the upper border and the middle of the popup should be after the drag (client coordinates)
+static int s_iWtpPopupMiddle = 0;
+static int s_iWtpPopupHalfWidth = 200;
+static int s_iWtpPopupLine = 0; // the line the cursor is on
+static std::vector<WtpPopupLine> s_akWtpPopupLines; // the lines in the order in which they are tried
+static DWORD s_dwWtpPopupEvent = 0;
+static DWORD s_dwWtpPopupNext = 0;
+static POINT s_kWtpPopupCursor = { 0, 0 }; // where the cursor was before the drag
+static POINT s_kWtpPopupSet = { 0, 0 }; // where the cursor was put on a line
+
+void wtpSetPopupCenter(bool bNewValue)
+{
+	s_bWtpPopupCenter = bNewValue;
+}
+
+// a popup was opened or closed (the next one of the queue may appear then)
+static void wtpPopupCenterEvent()
+{
+	s_dwWtpPopupEvent = GetTickCount() | 1;
+	s_bWtpPopupDone = false;
+	s_eWtpPopupPhase = WTP_POPUP_PHASE_WAIT;
+	s_iWtpPopupTries = 0;
+	s_dwWtpPopupNext = GetTickCount(); // (the next look at once)
+}
+
+static void wtpFillMouseInput(INPUT& kInput, const POINT& kScreen, DWORD uiFlags)
+{
+	const int iLeft = GetSystemMetrics(SM_XVIRTUALSCREEN);
+	const int iTop = GetSystemMetrics(SM_YVIRTUALSCREEN);
+	const int iWidth = std::max(1, GetSystemMetrics(SM_CXVIRTUALSCREEN));
+	const int iHeight = std::max(1, GetSystemMetrics(SM_CYVIRTUALSCREEN));
+	ZeroMemory(&kInput, sizeof(INPUT));
+	kInput.type = INPUT_MOUSE;
+	kInput.mi.dx = (LONG)(((__int64)(kScreen.x - iLeft) * 65536 + iWidth - 1) / iWidth);
+	kInput.mi.dy = (LONG)(((__int64)(kScreen.y - iTop) * 65536 + iHeight - 1) / iHeight);
+	kInput.mi.dwFlags = uiFlags | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+}
+
+// how far down the popup goes (measured at three heights, between them in proportion)
+static int wtpGetPopupCenterDY(int iHeight)
+{
+	if (iHeight <= 720)
+	{
+		return 61;
+	}
+	if (iHeight <= 1080)
+	{
+		return 61 + (iHeight - 720) * (200 - 61) / (1080 - 720);
+	}
+	return std::min(700, 200 + (iHeight - 1080) * (401 - 200) / (1440 - 1080));
+}
+
+// the lines of text of the popup whose upper border is in the row iTop and begins at iLeft (of the window), the likely ones first
+static void wtpFindPopupLines(const WtpScreenPart& kScreen, int iLeft, int iTop, int iWidth)
+{
+	s_akWtpPopupLines.clear();
+	int iBottom = kScreen.getBottom();
+	int iFrom = 0;
+	int iTo = 0;
+	for (int iY = iTop + 30; iY < iBottom; ++iY)
+	{
+		if (kScreen.isBorderRow(iY, iFrom, iTo))
+		{
+			iBottom = iY;
+		}
+	}
+	std::vector<WtpPopupLine> akText;
+	WtpPopupLine kLine;
+	kLine.iTop = -1;
+	kLine.iLeft = 0;
+	kLine.iRight = 0;
+	kLine.bIndented = true;
+	int iLast = -1;
+	// (columns measured from the left border of the window: headline and text begin at 18 - 20, the symbols of the lines at 22 - 24, their text at 54 or 62;
+	// a scroll bar is in the last 60 columns)
+	for (int iY = iTop + 8; iY <= iBottom - 6; ++iY)
+	{
+		int iCount = 0;
+		int iMin = 0;
+		int iMax = 0;
+		if (iY < iBottom - 6)
+		{
+			for (int iX = iLeft + 52; iX < iLeft + iWidth - 70; ++iX)
+			{
+				if (kScreen.isBright(iX, iY))
+				{
+					if (iCount == 0)
+					{
+						iMin = iX;
+					}
+					iMax = iX;
+					++iCount;
+				}
+			}
+		}
+		if (iCount >= 2)
+		{
+			if (kLine.iTop < 0)
+			{
+				kLine.iTop = iY;
+				kLine.iLeft = iMin;
+				kLine.iRight = iMax;
+				kLine.bIndented = true;
+			}
+			kLine.iLeft = std::min(kLine.iLeft, iMin);
+			kLine.iRight = std::max(kLine.iRight, iMax);
+			for (int iX = iLeft + 16; iX < iLeft + 22; ++iX)
+			{
+				if (kScreen.isBright(iX, iY))
+				{
+					kLine.bIndented = false;
+				}
+			}
+			iLast = iY;
+		}
+		else if (kLine.iTop >= 0 && (iY - iLast > 2 || iY >= iBottom - 6))
+		{
+			if (iLast - kLine.iTop >= 6)
+			{
+				if (kLine.bIndented)
+				{
+					s_akWtpPopupLines.push_back(kLine);
+				}
+				else
+				{
+					akText.push_back(kLine);
+				}
+			}
+			kLine.iTop = -1;
+		}
+	}
+	// (lines at the left border: the headline and the text, but also the choices of a popup without symbols)
+	s_akWtpPopupLines.insert(s_akWtpPopupLines.end(), akText.begin(), akText.end());
+}
+
+// the cursor goes to the end of the text of a line, so it does not cover the text
+static POINT wtpGetPopupLinePoint(int iLine)
+{
+	const WtpPopupLine& kLine = s_akWtpPopupLines[iLine];
+	POINT pt = { std::max(kLine.iLeft + 6, kLine.iRight - 6), kLine.iTop + 7 };
+	return pt;
+}
+
+static void wtpSetCursorToPopupLine(HWND hWnd, int iLine)
+{
+	POINT pt = wtpGetPopupLinePoint(iLine);
+	s_dwWtpPopupPhase = GetTickCount();
+	if (ClientToScreen(hWnd, &pt))
+	{
+		// (not moved again if it is there already: put there by the drag)
+		POINT kNow;
+		if (!GetCursorPos(&kNow) || abs((int)(kNow.x - pt.x)) > 3 || abs((int)(kNow.y - pt.y)) > 3)
+		{
+			SetCursorPos(pt.x, pt.y);
+		}
+		s_kWtpPopupSet = pt;
+	}
+}
+
+// called in every frame (python, CvMainInterface.update) and by the game loop (CvGame::update)
+void wtpPopupCenterTick()
+{
+	if (!s_bWtpPopupCenter || (s_bWtpPopupDone && s_eWtpPopupPhase == WTP_POPUP_PHASE_WAIT))
+	{
+		return;
+	}
+	const DWORD dwNow = GetTickCount();
+	if ((int)(dwNow - s_dwWtpPopupNext) < 0)
+	{
+		return;
+	}
+	// right after a popup was opened / closed it is looked for in every frame, then for three seconds often, later only seldom and only while a popup is up
+	// (one that waited as a symbol)
+	const bool bWatch = (s_dwWtpPopupEvent != 0 && dwNow - s_dwWtpPopupEvent < 3000) || s_eWtpPopupPhase != WTP_POPUP_PHASE_WAIT;
+	const bool bFast = (s_dwWtpPopupEvent != 0 && dwNow - s_dwWtpPopupEvent < 600) || s_eWtpPopupPhase != WTP_POPUP_PHASE_WAIT;
+	s_dwWtpPopupNext = dwNow + (bFast ? WTP_POPUP_LOOK_MS : (bWatch ? 60 : 500));
+	if (!bWatch && !gDLL->getInterfaceIFace()->isPopupUp())
+	{
+		return;
+	}
+	HWND hWnd = GetForegroundWindow();
+	DWORD iProcess = 0;
+	RECT kRect;
+	if (hWnd == NULL || GetWindowThreadProcessId(hWnd, &iProcess) == 0 || iProcess != GetCurrentProcessId()
+		|| !GetClientRect(hWnd, &kRect) || kRect.right < 1024 || kRect.bottom < 600)
+	{
+		s_eWtpPopupPhase = WTP_POPUP_PHASE_WAIT;
+		return;
+	}
+	if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0 || (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0 || (GetAsyncKeyState(VK_MBUTTON) & 0x8000) != 0)
+	{
+		if (s_eWtpPopupPhase == WTP_POPUP_PHASE_LINE)
+		{
+			s_eWtpPopupPhase = WTP_POPUP_PHASE_WAIT; // (the player clicks already: the cursor stays his)
+		}
+		return; // (the player holds a button: later)
+	}
+
+	WtpScreenPart kScreen;
+	int iFrom = 0;
+	int iTo = 0;
+
+	if (s_eWtpPopupPhase == WTP_POPUP_PHASE_FIND)
+	{
+		const int iY = s_iWtpPopupTop - 10;
+		if (kScreen.capture(hWnd, s_iWtpPopupMiddle - s_iWtpPopupHalfWidth - 30, iY, 2 * s_iWtpPopupHalfWidth + 60, std::min((int)kRect.bottom - iY, 1000)))
+		{
+			for (int iRow = iY; iRow <= iY + 20; ++iRow)
+			{
+				if (kScreen.isBorderRow(iRow, iFrom, iTo))
+				{
+					// (the border has round corners: its straight part begins 6 pixels after the left border of the window)
+					s_bWtpPopupDone = true;
+					s_iWtpPopupTop = iRow;
+					wtpFindPopupLines(kScreen, iFrom - 6, iRow, iTo - iFrom + 14);
+					if (s_akWtpPopupLines.empty())
+					{
+						POINT pt = { (iFrom + iTo) / 2, iRow + 85 };
+						if (ClientToScreen(hWnd, &pt))
+						{
+							SetCursorPos(pt.x, pt.y);
+						}
+						s_eWtpPopupPhase = WTP_POPUP_PHASE_WAIT;
+						return;
+					}
+					s_iWtpPopupLine = 0;
+					wtpSetCursorToPopupLine(hWnd, s_iWtpPopupLine);
+					s_eWtpPopupPhase = WTP_POPUP_PHASE_LINE;
+					return;
+				}
+			}
+		}
+		if (dwNow - s_dwWtpPopupPhase >= WTP_POPUP_FIND_MS)
+		{
+			// it is not there (the drag has failed or the popup is closed): the cursor goes back, and it is looked for at the old place again
+			SetCursorPos(s_kWtpPopupCursor.x, s_kWtpPopupCursor.y);
+			s_eWtpPopupPhase = WTP_POPUP_PHASE_WAIT;
+		}
+		return;
+	}
+
+	if (s_eWtpPopupPhase == WTP_POPUP_PHASE_LINE)
+	{
+		POINT kNow;
+		if (!GetCursorPos(&kNow) || abs((int)(kNow.x - s_kWtpPopupSet.x)) > 3 || abs((int)(kNow.y - s_kWtpPopupSet.y)) > 3)
+		{
+			s_eWtpPopupPhase = WTP_POPUP_PHASE_WAIT; // (the player moves the mouse: the cursor is his again)
+			return;
+		}
+		// is the text of the line golden now? (left of the cursor, its picture is golden as well)
+		const WtpPopupLine kLine = s_akWtpPopupLines[s_iWtpPopupLine];
+		const int iEnd = std::max(kLine.iLeft + 6, kLine.iRight - 6);
+		int iGold = 0;
+		if (kScreen.capture(hWnd, kLine.iLeft, kLine.iTop, std::max(1, iEnd - kLine.iLeft), 16))
+		{
+			for (int iY = kScreen.getTop(); iY < kScreen.getBottom(); ++iY)
+			{
+				for (int iX = kScreen.getLeft(); iX < kScreen.getRight(); ++iX)
+				{
+					if (kScreen.isColor(iX, iY, 255, 229, 121, 4))
+					{
+						++iGold;
+					}
+				}
+			}
+		}
+		if (iGold >= 4)
+		{
+			// a line that can be clicked. A line above it that begins at the same column is one too (a text with its own color does not turn golden)
+			int iFirst = s_iWtpPopupLine;
+			for (int i = s_iWtpPopupLine - 1; i >= 0; --i)
+			{
+				if (s_akWtpPopupLines[i].bIndented && kLine.bIndented && abs(s_akWtpPopupLines[i].iLeft - kLine.iLeft) <= 2)
+				{
+					iFirst = i;
+				}
+			}
+			if (iFirst != s_iWtpPopupLine)
+			{
+				wtpSetCursorToPopupLine(hWnd, iFirst);
+			}
+			s_eWtpPopupPhase = WTP_POPUP_PHASE_WAIT;
+			return;
+		}
+		if (dwNow - s_dwWtpPopupPhase < WTP_POPUP_LINE_MS)
+		{
+			return; // (the picture may not be drawn yet)
+		}
+		++s_iWtpPopupLine;
+		if (s_iWtpPopupLine >= (int)s_akWtpPopupLines.size() || s_iWtpPopupLine >= WTP_POPUP_MAX_LINES)
+		{
+			// (no line has turned golden: the likely one)
+			wtpSetCursorToPopupLine(hWnd, 0);
+			s_eWtpPopupPhase = WTP_POPUP_PHASE_WAIT;
+			return;
+		}
+		wtpSetCursorToPopupLine(hWnd, s_iWtpPopupLine);
+		return;
+	}
+
+	// a new popup at the top right: one of two pixels of its border
+	int iGrabX = kRect.right - 356;
+	const bool bCaptured = kScreen.capture(hWnd, iGrabX, WTP_POPUP_BORDER_Y, 311, 1);
+	if (!bCaptured || !kScreen.isColor(iGrabX, WTP_POPUP_BORDER_Y, 150, 101, 51, 2))
+	{
+		iGrabX = kRect.right - 46;
+		if (!bCaptured || !kScreen.isColor(iGrabX, WTP_POPUP_BORDER_Y, 150, 101, 51, 2))
+		{
+			if (s_iWtpPopupTries > 0)
+			{
+				s_bWtpPopupDone = true; // (it was there and is gone after the drag)
+			}
+			return;
+		}
+	}
+	if (s_iWtpPopupTries >= WTP_POPUP_MAX_TRIES)
+	{
+		s_bWtpPopupDone = true;
+		return;
+	}
+	if (!GetCursorPos(&s_kWtpPopupCursor))
+	{
+		return;
+	}
+	const int iDY = wtpGetPopupCenterDY(kRect.bottom);
+	int iMiddle = kRect.right - WTP_POPUP_MIDDLE_FROM_RIGHT;
+	s_iWtpPopupHalfWidth = 200;
+	s_akWtpPopupLines.clear();
+	// how wide it is and where its lines are
+	const int iPartLeft = std::max(0, (int)kRect.right - 1000);
+	if (kScreen.capture(hWnd, iPartLeft, WTP_POPUP_BORDER_Y, kRect.right - iPartLeft, std::min((int)kRect.bottom - WTP_POPUP_BORDER_Y, 1000))
+		&& kScreen.isBorderRow(WTP_POPUP_BORDER_Y, iFrom, iTo))
+	{
+		iMiddle = (iFrom + iTo) / 2;
+		s_iWtpPopupHalfWidth = (iTo - iFrom) / 2 + 7;
+		wtpFindPopupLines(kScreen, iFrom - 6, WTP_POPUP_BORDER_Y, iTo - iFrom + 14);
+	}
+
+	// (every second try takes the row two pixels below)
+	const int iDX = kRect.right / 2 - iMiddle;
+	POINT kFrom = { iGrabX, WTP_POPUP_BORDER_Y + 2 * (s_iWtpPopupTries % 2) };
+	POINT kTo = { kFrom.x + iDX, kFrom.y + iDY };
+	// where the cursor stays: on the first line (without lines: a little below the upper border)
+	POINT kStay = { kRect.right / 2, WTP_POPUP_BORDER_Y + iDY + 85 };
+	if (!s_akWtpPopupLines.empty())
+	{
+		const POINT kLine = wtpGetPopupLinePoint(0);
+		kStay.x = kLine.x + iDX;
+		kStay.y = std::min((int)kRect.bottom - 5, (int)kLine.y + iDY);
+	}
+	if (!ClientToScreen(hWnd, &kFrom) || !ClientToScreen(hWnd, &kTo) || !ClientToScreen(hWnd, &kStay))
+	{
+		return;
+	}
+	const bool bSwapped = (GetSystemMetrics(SM_SWAPBUTTON) != 0);
+	INPUT akInput[5];
+	wtpFillMouseInput(akInput[0], kFrom, MOUSEEVENTF_MOVE);
+	wtpFillMouseInput(akInput[1], kFrom, MOUSEEVENTF_MOVE | (bSwapped ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_LEFTDOWN));
+	wtpFillMouseInput(akInput[2], kTo, MOUSEEVENTF_MOVE);
+	wtpFillMouseInput(akInput[3], kTo, MOUSEEVENTF_MOVE | (bSwapped ? MOUSEEVENTF_RIGHTUP : MOUSEEVENTF_LEFTUP));
+	wtpFillMouseInput(akInput[4], kStay, MOUSEEVENTF_MOVE);
+	++s_iWtpPopupTries;
+	if (SendInput(5, akInput, sizeof(INPUT)) == 5)
+	{
+		s_iWtpPopupTop = WTP_POPUP_BORDER_Y + iDY;
+		s_iWtpPopupMiddle = kRect.right / 2;
+		s_dwWtpPopupPhase = dwNow;
+		s_eWtpPopupPhase = WTP_POPUP_PHASE_FIND;
+	}
+}
+
 bool CvDLLButtonPopup::launchButtonPopup(CvPopup* pPopup, CvPopupInfo &info)
 {
 	CxDesyncMonitor StartAsyncExecution;
+
+	wtpPopupCenterEvent();
 
 	bool bLaunched = false;
 
@@ -1717,6 +2802,10 @@ bool CvDLLButtonPopup::launchButtonPopup(CvPopup* pPopup, CvPopupInfo &info)
 		break;
 	case BUTTONPOPUP_CHOOSE_PROFESSION:
 		bLaunched = launchChooseProfessionPopup(pPopup, info);
+		if (!bLaunched)
+		{
+			WtpProfessionBatch::end();
+		}
 		break;
 	case BUTTONPOPUP_PURCHASE_EUROPE_UNIT:
 		bLaunched = launchPurchaseEuropeUnitPopup(pPopup, info);
@@ -1754,6 +2843,14 @@ bool CvDLLButtonPopup::launchButtonPopup(CvPopup* pPopup, CvPopupInfo &info)
 		bLaunched = launchTeacherListPopup(pPopup, info);
 		break;
 	// Teacher List - end - Nightinggale
+	// expert queue - start
+	case BUTTONPOPUP_EXPERT_QUEUE_JOB:
+		bLaunched = launchExpertQueueJobPopup(pPopup, info);
+		break;
+	case BUTTONPOPUP_EXPERT_QUEUE_PICK:
+		bLaunched = launchExpertQueuePickPopup(pPopup, info);
+		break;
+	// expert queue - end
 	// R&R, Robert Surcouf, Custom House Popup-Screen START
 	case BUTTONPOPUP_CUSTOM_HOUSE:
 		bLaunched = launchCustomHousePopup(pPopup, info);
@@ -1819,8 +2916,342 @@ bool CvDLLButtonPopup::launchTextPopup(CvPopup* pPopup, CvPopupInfo &info)
 }
 
 
+// WTP: one turn before a project is finished: the materials that will be missing can be bought
+static bool launchBuyMaterialsPopup(CvPopup* pPopup, CvPopupInfo& info)
+{
+	CvCity* pCity = GET_PLAYER(GC.getGameINLINE().getActivePlayer()).getCity(info.getData1());
+	if (pCity == NULL || pCity->isProductionAutomated() || !pCity->isProduction())
+	{
+		return false;
+	}
+	const UnitTypes eUnit = pCity->getProductionUnit();
+	const BuildingTypes eBuilding = pCity->getProductionBuilding();
+	if (eUnit == NO_UNIT && eBuilding == NO_BUILDING)
+	{
+		return false;
+	}
+	int aiYields[NUM_YIELD_TYPES];
+	pCity->calculateNetYields(aiYields, NULL, NULL, false);
+	bool bPossible = false;
+	const int iPrice = pCity->getBuyMissingYieldsPrice(eUnit, eBuilding, bPossible, aiYields);
+	if (!bPossible || iPrice <= 0 || GET_PLAYER(pCity->getOwnerINLINE()).getGold() < iPrice)
+	{
+		return false;
+	}
+
+	CvWString szRequires;
+	for (YieldTypes eYield = FIRST_YIELD; eYield < NUM_YIELD_TYPES; ++eYield)
+	{
+		if (GC.getYieldInfo(eYield).isCargo())
+		{
+			const int iNeeded = (eUnit != NO_UNIT) ? pCity->getYieldProductionNeeded(eUnit, eYield) : pCity->getYieldProductionNeeded(eBuilding, eYield);
+			const int iDeficit = iNeeded - pCity->getYieldStored(eYield) - pCity->getYieldRushed(eYield) - std::max(0, aiYields[eYield]);
+			if (iDeficit > 0)
+			{
+				if (!szRequires.empty())
+				{
+					szRequires += L", ";
+				}
+				szRequires += CvWString::format(L"%d %s", iDeficit, GC.getYieldInfo(eYield).getDescription());
+			}
+		}
+	}
+	if (!szRequires.empty())
+	{
+		szRequires = gDLL->getText("TXT_KEY_POPUP_REQUIRES", szRequires.GetCString());
+	}
+	const wchar* szProjectKey = (eUnit != NO_UNIT) ? GC.getUnitInfo(eUnit).getTextKeyWide() : GC.getBuildingInfo(eBuilding).getTextKeyWide();
+	gDLL->getInterfaceIFace()->popupSetHeaderString(pPopup, gDLL->getText("TXT_KEY_POPUP_BUY_MATERIALS_HEADER", szProjectKey, pCity->getNameKey(), szRequires.GetCString()), DLL_FONT_LEFT_JUSTIFY);
+
+	gDLL->getInterfaceIFace()->popupAddGenericButton(pPopup, gDLL->getText("TXT_KEY_POPUP_BUY_MISSING_YIELDS", iPrice).c_str(), ARTFILEMGR.getInterfaceArtInfo("INTERFACE_BUTTONS_CITYSELECTION")->getPath(), 0, WIDGET_GENERAL, -1, -1, true, POPUP_LAYOUT_STRETCH, DLL_FONT_LEFT_JUSTIFY);
+	gDLL->getInterfaceIFace()->popupAddGenericButton(pPopup, gDLL->getText("TXT_KEY_POPUP_EXAMINE_CITY").c_str(), ARTFILEMGR.getInterfaceArtInfo("INTERFACE_BUTTONS_CITYSELECTION")->getPath(), 1, WIDGET_GENERAL, -1, -1, true, POPUP_LAYOUT_STRETCH, DLL_FONT_LEFT_JUSTIFY);
+	gDLL->getInterfaceIFace()->popupAddGenericButton(pPopup, gDLL->getText("TXT_KEY_NEVER_MIND"), ARTFILEMGR.getInterfaceArtInfo("INTERFACE_BUTTONS_CANCEL")->getPath(), 2, WIDGET_GENERAL, -1, -1, true, POPUP_LAYOUT_STRETCH, DLL_FONT_LEFT_JUSTIFY);
+	gDLL->getInterfaceIFace()->popupLaunch(pPopup, false, POPUPSTATE_MINIMIZED, 252);
+	return true;
+}
+
+static bool launchNativeWaypointPopup(CvPopup* pPopup, CvPopupInfo& info)
+{
+	CvPlot* pPlot = GC.getMap().plotByIndexINLINE(info.getData1());
+	CvPlayer& kPlayer = GET_PLAYER(GC.getGameINLINE().getActivePlayer());
+	if (pPlot == NULL || !pPlot->isCity())
+	{
+		return false;
+	}
+	CvCity* pNative = pPlot->getPlotCity();
+	// (a native settlement with a mission / trading post of the player, or one of his own colonies)
+	gDLL->getInterfaceIFace()->popupSetHeaderString(pPopup, gDLL->getText(pNative->getOwnerINLINE() == kPlayer.getID() ? "TXT_KEY_WTP_WAYPOINT_HEADER_CITY" : "TXT_KEY_WTP_WAYPOINT_HEADER", pNative->getNameKey()), DLL_FONT_LEFT_JUSTIFY);
+
+	int iLoop;
+	const int iCurrent = kPlayer.getNativeWaypoint(info.getData1());
+	for (CvCity* pCity = kPlayer.firstCity(&iLoop); pCity != NULL; pCity = kPlayer.nextCity(&iLoop))
+	{
+		if (pCity == pNative)
+		{
+			continue; // (no waypoint to the colony itself)
+		}
+		CvWString szText = pCity->getName();
+		if (pCity->getID() == iCurrent)
+		{
+			szText += L" *";
+		}
+		gDLL->getInterfaceIFace()->popupAddGenericButton(pPopup, szText.c_str(), ARTFILEMGR.getInterfaceArtInfo("INTERFACE_BUTTONS_CITYSELECTION")->getPath(), pCity->getID(), WIDGET_GENERAL, -1, -1, true, POPUP_LAYOUT_STRETCH, DLL_FONT_LEFT_JUSTIFY);
+	}
+	// the own waypoints on the map (from the Python tooltips, the same list as in the window "Select destination"; those at own colonies are left out, the colonies are listed above)
+	{
+		CvWString szWaypoints;
+		CyArgsList argsListWp;
+		argsListWp.add(-1); // (no unit: the waypoints of the land units)
+		if (gDLL->getPythonIFace()->callFunction(PYScreensModule, "getGotoWaypoints", argsListWp.makeFunctionArgs(), &szWaypoints) && !szWaypoints.empty())
+		{
+			size_t iPos = 0;
+			while (iPos < szWaypoints.length())
+			{
+				size_t iEnd = szWaypoints.find(L'\n', iPos);
+				if (iEnd == CvWString::npos)
+				{
+					iEnd = szWaypoints.length();
+				}
+				const CvWString szLine = szWaypoints.substr(iPos, iEnd - iPos);
+				iPos = iEnd + 1;
+				const size_t iTab1 = szLine.find(L'\t');
+				const size_t iTab2 = (iTab1 == CvWString::npos) ? CvWString::npos : szLine.find(L'\t', iTab1 + 1);
+				if (iTab2 == CvWString::npos)
+				{
+					continue;
+				}
+				const int iWpX = _wtoi(szLine.substr(0, iTab1).c_str());
+				const int iWpY = _wtoi(szLine.substr(iTab1 + 1, iTab2 - iTab1 - 1).c_str());
+				CvWString szText = szLine.substr(iTab2 + 1);
+				if (iCurrent == CvPlayer::WAYPOINT_PLOT_BASE + GC.getMap().plotNumINLINE(iWpX, iWpY))
+				{
+					szText += L" *";
+				}
+				// the button number: WP_BUTTON_BASE + x * 1000 + y (the colonies have their id)
+				gDLL->getInterfaceIFace()->popupAddGenericButton(pPopup, szText.c_str(), ARTFILEMGR.getInterfaceArtInfo("INTERFACE_BUTTONS_CITYSELECTION")->getPath(), WP_BUTTON_BASE + iWpX * 1000 + iWpY, WIDGET_GENERAL, -1, -1, true, POPUP_LAYOUT_STRETCH, DLL_FONT_LEFT_JUSTIFY);
+			}
+		}
+	}
+	if (iCurrent >= 0)
+	{
+		gDLL->getInterfaceIFace()->popupAddGenericButton(pPopup, gDLL->getText("TXT_KEY_WTP_WAYPOINT_REMOVE").c_str(), ARTFILEMGR.getInterfaceArtInfo("INTERFACE_BUTTONS_CANCEL")->getPath(), WTP_NATIVE_WAYPOINT_REMOVE, WIDGET_GENERAL, -1, -1, true, POPUP_LAYOUT_STRETCH, DLL_FONT_LEFT_JUSTIFY);
+	}
+	gDLL->getInterfaceIFace()->popupAddGenericButton(pPopup, gDLL->getText("TXT_KEY_NEVER_MIND"), ARTFILEMGR.getInterfaceArtInfo("INTERFACE_BUTTONS_CANCEL")->getPath(), -1, WIDGET_GENERAL, -1, -1, true, POPUP_LAYOUT_STRETCH, DLL_FONT_LEFT_JUSTIFY);
+	gDLL->getInterfaceIFace()->popupLaunch(pPopup, false, POPUPSTATE_IMMEDIATE);
+	return true;
+}
+
+// WTP: a unit that was created in a colony with a waypoint (the colonist that was born there): does it go there?
+static bool launchUnitWaypointPopup(CvPopup* pPopup, CvPopupInfo& info)
+{
+	CvPlayer& kPlayer = GET_PLAYER(GC.getGameINLINE().getActivePlayer());
+	CvUnit* pUnit = kPlayer.getUnit(info.getData1());
+	CvPlot* pSource = GC.getMap().plotByIndexINLINE(info.getData3());
+	if (pUnit == NULL || pSource == NULL || !pSource->isCity() || pUnit->plot() != pSource || kPlayer.getNativeWaypointPlot(info.getData3()) == NULL)
+	{
+		return false; // (it moved or the waypoint is gone)
+	}
+	gDLL->getInterfaceIFace()->popupSetHeaderString(pPopup, gDLL->getText("TXT_KEY_WTP_WAYPOINT_CONFIRM", pUnit->getNameKey(), pSource->getPlotCity()->getNameKey(), kPlayer.getNativeWaypointTargetName(info.getData3()).GetCString()), DLL_FONT_LEFT_JUSTIFY);
+	gDLL->getInterfaceIFace()->popupAddGenericButton(pPopup, gDLL->getText("TXT_KEY_POPUP_YES"), ARTFILEMGR.getInterfaceArtInfo("INTERFACE_BUTTONS_CITYSELECTION")->getPath(), 0, WIDGET_GENERAL, -1, -1, true, POPUP_LAYOUT_STRETCH, DLL_FONT_LEFT_JUSTIFY);
+	gDLL->getInterfaceIFace()->popupAddGenericButton(pPopup, gDLL->getText("TXT_KEY_POPUP_NO"), ARTFILEMGR.getInterfaceArtInfo("INTERFACE_BUTTONS_CANCEL")->getPath(), -1, WIDGET_GENERAL, -1, -1, true, POPUP_LAYOUT_STRETCH, DLL_FONT_LEFT_JUSTIFY);
+	gDLL->getInterfaceIFace()->popupLaunch(pPopup, false, POPUPSTATE_IMMEDIATE);
+	return true;
+}
+
+// the sound of the finished project of the production choice (train / construct sound), WTP: also when the window of
+// CvProductionChooserScreen.py shows the choice
+static void wtpPlayProductionSound(const CvPopupInfo& info)
+{
+	switch (info.getData2())
+	{
+	case ORDER_TRAIN:
+		//Androrc UnitArtStyles
+//		gDLL->getInterfaceIFace()->playGeneralSound(GC.getUnitInfo((UnitTypes)info.getData3()).getArtInfo(0, NO_PROFESSION)->getTrainSound());
+		gDLL->getInterfaceIFace()->playGeneralSound(GC.getUnitInfo((UnitTypes)info.getData3()).getUnitArtStylesArtInfo(0, NO_PROFESSION, GC.getCivilizationInfo(GET_PLAYER(GC.getGameINLINE().getActivePlayer()).getCivilizationType()).getUnitArtStyleType())->getTrainSound());
+		//Androrc End
+		break;
+
+	case ORDER_CONSTRUCT:
+		gDLL->getInterfaceIFace()->playGeneralSound(GC.getBuildingInfo((BuildingTypes)info.getData3()).getConstructSound());
+		break;
+
+	default:
+		break;
+	}
+}
+
+// WTP: the header of the production choice (the first line is the name of the colony, then what was finished / what cannot go on and
+// what it needs); szArt gets the picture of it. Used by the popup and by the window of CvProductionChooserScreen.py (CyCity)
+CvWString CvDLLButtonPopup::getProductionHeaderText(const CvCity& kCity, UnitTypes eTrainUnit, BuildingTypes eConstructBuilding, bool bFinish, CvString& szArt)
+{
+	CvWString szBuffer;
+
+	if (eTrainUnit != NO_UNIT)
+	{
+		if (bFinish)
+		{
+			szBuffer = gDLL->getText("TXT_KEY_POPUP_CONSTRUCTED_WORK_ON_NEXT", GC.getUnitInfo(eTrainUnit).getTextKeyWide(), kCity.getNameKey());
+		}
+		else
+		{
+			CvWString szRequires;
+			for (int iYield = 0; iYield < NUM_YIELD_TYPES; ++iYield)
+			{
+				if (GC.getYieldInfo((YieldTypes) iYield).isCargo())
+				{
+					int iYieldNeeded = GET_PLAYER(kCity.getOwnerINLINE()).getYieldProductionNeeded(eTrainUnit, (YieldTypes) iYield);
+					if (iYieldNeeded > kCity.getYieldStored((YieldTypes) iYield))
+					{
+ 						if (!szRequires.empty())
+						{
+							szRequires += L", ";
+						}
+						szRequires += CvWString::format(L"%d %s", iYieldNeeded, GC.getYieldInfo((YieldTypes) iYield).getDescription());
+					}
+				}
+			}
+			if (!szRequires.empty())
+			{
+				szRequires = gDLL->getText("TXT_KEY_POPUP_REQUIRES", szRequires.GetCString());;
+			}
+
+			szBuffer = gDLL->getText("TXT_KEY_POPUP_CANNOT_TRAIN_WORK_NEXT", GC.getUnitInfo(eTrainUnit).getTextKeyWide(), kCity.getNameKey(), szRequires.GetCString());
+		}
+		szArt = GET_PLAYER(kCity.getOwnerINLINE()).getUnitButton(eTrainUnit);
+	}
+	else if (eConstructBuilding != NO_BUILDING)
+	{
+		if (bFinish)
+		{
+			szBuffer = gDLL->getText("TXT_KEY_POPUP_CONSTRUCTED_WORK_ON_NEXT", GC.getBuildingInfo(eConstructBuilding).getTextKeyWide(), kCity.getNameKey());
+		}
+		else
+		{
+			CvWString szRequires;
+			for (int iYield = 0; iYield < NUM_YIELD_TYPES; ++iYield)
+			{
+				if (GC.getYieldInfo((YieldTypes) iYield).isCargo())
+				{
+					int iYieldNeeded = GET_PLAYER(kCity.getOwnerINLINE()).getYieldProductionNeeded(eConstructBuilding, (YieldTypes) iYield);
+					if (iYieldNeeded > kCity.getYieldStored((YieldTypes) iYield))
+					{
+						if (!szRequires.empty())
+						{
+							szRequires += L", ";
+						}
+						szRequires += CvWString::format(L"%d %s", iYieldNeeded, GC.getYieldInfo((YieldTypes) iYield).getDescription());
+					}
+				}
+			}
+			if (!szRequires.empty())
+			{
+				szRequires = gDLL->getText("TXT_KEY_POPUP_REQUIRES", szRequires.GetCString());;
+			}
+
+			szBuffer = gDLL->getText("TXT_KEY_POPUP_CANNOT_CONSTRUCT_WORK_NEXT", GC.getBuildingInfo(eConstructBuilding).getTextKeyWide(), kCity.getNameKey(), szRequires.GetCString());
+		}
+		szArt = GC.getBuildingInfo(eConstructBuilding).getButton();
+	}
+	else
+	{
+		szBuffer = gDLL->getText("TXT_KEY_POPUP_WHAT_TO_BUILD", kCity.getNameKey());
+		szArt = ARTFILEMGR.getInterfaceArtInfo("INTERFACE_POPUPBUTTON_PRODUCTION")->getPath();
+	}
+
+	return szBuffer;
+}
+
+// WTP: what the colony could build but lacks the goods for ("cannot build yet: ..."), empty when there is nothing. Used by the popup
+// and by the window of CvProductionChooserScreen.py (CyCity)
+CvWString CvDLLButtonPopup::getProductionCannotBuildText(const CvCity& kCity)
+{
+	CvWStringBuffer szExtraBuilds;
+	bool bFirst = true;
+	for (UnitClassTypes eUnitClass = FIRST_UNITCLASS; eUnitClass < NUM_UNITCLASS_TYPES; ++eUnitClass)
+	{
+		UnitTypes eLoopUnit = GC.getCivilizationInfo(kCity.getCivilizationType()).getCivilizationUnits(eUnitClass);
+		if (eLoopUnit != NO_UNIT)
+		{
+			if (kCity.canTrain(eLoopUnit, false, true) && !kCity.canTrain(eLoopUnit))
+			{
+				if (bFirst)
+				{
+					bFirst = false;
+				}
+				else
+				{
+					szExtraBuilds.append(L", ");
+				}
+				szExtraBuilds.append(GC.getUnitInfo(eLoopUnit).getDescription());
+
+				for (YieldTypes eYield = FIRST_YIELD; eYield < NUM_YIELD_TYPES; ++eYield)
+				{
+					if (GC.getYieldInfo(eYield).isCargo())
+					{
+						int iNeeded = kCity.getYieldProductionNeeded(eLoopUnit, eYield) - kCity.getYieldStored(eYield);
+						if (iNeeded > 0)
+						{
+							szExtraBuilds.append(CvWString::format(L" (%d%c)", iNeeded, GC.getYieldInfo(eYield).getChar()));
+						}
+					}
+				}
+			}
+		}
+	}
+	for (BuildingClassTypes eBuildingClass = FIRST_BUILDINGCLASS; eBuildingClass < NUM_BUILDINGCLASS_TYPES; ++eBuildingClass)
+	{
+		BuildingTypes eLoopBuilding = GC.getCivilizationInfo(kCity.getCivilizationType()).getCivilizationBuildings(eBuildingClass);
+		if (eLoopBuilding != NO_BUILDING)
+		{
+			if (kCity.canConstruct(eLoopBuilding, false, true) && !kCity.canConstruct(eLoopBuilding))
+			{
+				if (bFirst)
+				{
+					bFirst = false;
+				}
+				else
+				{
+					szExtraBuilds.append(L", ");
+				}
+				szExtraBuilds.append(GC.getBuildingInfo(eLoopBuilding).getDescription());
+				for (YieldTypes eYield = FIRST_YIELD; eYield < NUM_YIELD_TYPES; ++eYield)
+				{
+					if (GC.getYieldInfo(eYield).isCargo())
+					{
+						int iNeeded = kCity.getYieldProductionNeeded(eLoopBuilding, eYield) - kCity.getYieldStored(eYield);
+						if (iNeeded > 0)
+						{
+							szExtraBuilds.append(CvWString::format(L" (%d%c)", iNeeded, GC.getYieldInfo(eYield).getChar()));
+						}
+					}
+				}
+			}
+		}
+	}
+
+	if (szExtraBuilds.isEmpty())
+	{
+		return CvWString();
+	}
+	return gDLL->getText("TXT_KEY_POPUP_CANNOT_BUILD") + szExtraBuilds.getCString();
+}
+
 bool CvDLLButtonPopup::launchProductionPopup(CvPopup* pPopup, CvPopupInfo &info)
 {
+	// WTP: the panel to buy the missing materials one turn before the project is finished
+	if (info.getData2() == WTP_BUY_MATERIALS_POPUP)
+	{
+		return launchBuyMaterialsPopup(pPopup, info);
+	}
+
+	if (info.getData2() == WTP_NATIVE_WAYPOINT_POPUP)
+	{
+		return launchNativeWaypointPopup(pPopup, info);
+	}
+	if (info.getData2() == WTP_UNIT_WAYPOINT_POPUP)
+	{
+		return launchUnitWaypointPopup(pPopup, info);
+	}
 	CvWString szBuffer;
 	CvString szArtFilename;
 
@@ -1858,78 +3289,53 @@ bool CvDLLButtonPopup::launchProductionPopup(CvPopup* pPopup, CvPopupInfo &info)
 	}
 	bool bFinish = info.getOption1();
 
-	if (eTrainUnit != NO_UNIT)
+	// WTP: the choice is shown in an own window (CvProductionChooserScreen.py, the background of our tooltips: the name of the colony with its health,
+	// happiness and law stays at the top, only the list scrolls). This popup only when the window does not take it (it returns 0 when the
+	// colony can build nothing). Colonies that finish at the same time wait in the queue of the window.
 	{
-		if (bFinish)
+		CyArgsList argsListChooser;
+		argsListChooser.add(pCity->getID());
+		argsListChooser.add(info.getData2());
+		argsListChooser.add(info.getData3());
+		argsListChooser.add(bFinish ? 1 : 0);
+		long lChooser = 0;
+		gDLL->getPythonIFace()->callFunction(PYScreensModule, "showProductionChooser", argsListChooser.makeFunctionArgs(), &lChooser);
+		if (lChooser == 1)
 		{
-			szBuffer = gDLL->getText("TXT_KEY_POPUP_CONSTRUCTED_WORK_ON_NEXT", GC.getUnitInfo(eTrainUnit).getTextKeyWide(), pCity->getNameKey());
+			wtpPlayProductionSound(info);
+			return false;
+		}
+	}
+
+	szBuffer = getProductionHeaderText(*pCity, eTrainUnit, eConstructBuilding, bFinish, szArtFilename);
+
+	// WTP: next to the name of the city (the first line of the header) the current health, happiness and law of the city with their
+	// icons, coloured like in the city screen (green positive, red negative, yellow zero; happiness and law as the balance with
+	// unhappiness and crime, the icon of the side that wins). Only the values the city has stored (no update here: network game)
+	{
+		CvWString szStats;
+		const int iHealth = pCity->getCityHealth();
+		const int iHappy = pCity->getCityHappiness() - pCity->getCityUnHappiness();
+		const int iLaw = pCity->getCityLaw() - pCity->getCityCrime();
+		const int aiValue[3] = { iHealth, iHappy, iLaw };
+		const YieldTypes aeIcon[3] = { YIELD_HEALTH, (iHappy < 0) ? YIELD_UNHAPPINESS : YIELD_HAPPINESS, (iLaw < 0) ? YIELD_CRIME : YIELD_LAW };
+		for (int i = 0; i < 3; ++i)
+		{
+			const wchar_t* szColour = (aiValue[i] > 0) ? L"0,255,0" : ((aiValue[i] < 0) ? L"255,0,0" : L"255,255,0");
+			// (happiness and law: the number of the winning side, as in the city screen)
+			const int iShown = (i > 0) ? abs(aiValue[i]) : aiValue[i];
+			szStats += CvWString::format(L"  <color=%s>%d</color>%c", szColour, iShown, GC.getYieldInfo(aeIcon[i]).getChar());
+		}
+		const CvWString::size_type iLineEnd = szBuffer.find(L'\n');
+		if (iLineEnd == CvWString::npos)
+		{
+			szBuffer += szStats;
 		}
 		else
 		{
-			CvWString szRequires;
-			for (int iYield = 0; iYield < NUM_YIELD_TYPES; ++iYield)
-			{
-				if (GC.getYieldInfo((YieldTypes) iYield).isCargo())
-				{
-					int iYieldNeeded = GET_PLAYER(pCity->getOwnerINLINE()).getYieldProductionNeeded(eTrainUnit, (YieldTypes) iYield);
-					if (iYieldNeeded > pCity->getYieldStored((YieldTypes) iYield))
-					{
- 						if (!szRequires.empty())
-						{
-							szRequires += L", ";
-						}
-						szRequires += CvWString::format(L"%d %s", iYieldNeeded, GC.getYieldInfo((YieldTypes) iYield).getDescription());
-					}
-				}
-			}
-			if (!szRequires.empty())
-			{
-				szRequires = gDLL->getText("TXT_KEY_POPUP_REQUIRES", szRequires.GetCString());;
-			}
-
-			szBuffer = gDLL->getText("TXT_KEY_POPUP_CANNOT_TRAIN_WORK_NEXT", GC.getUnitInfo(eTrainUnit).getTextKeyWide(), pCity->getNameKey(), szRequires.GetCString());
+			szBuffer.insert(iLineEnd, szStats);
 		}
-		szArtFilename = GET_PLAYER(pCity->getOwnerINLINE()).getUnitButton(eTrainUnit);
 	}
-	else if (eConstructBuilding != NO_BUILDING)
-	{
-		if (bFinish)
-		{
-			szBuffer = gDLL->getText("TXT_KEY_POPUP_CONSTRUCTED_WORK_ON_NEXT", GC.getBuildingInfo(eConstructBuilding).getTextKeyWide(), pCity->getNameKey());
-		}
-		else
-		{
-			CvWString szRequires;
-			for (int iYield = 0; iYield < NUM_YIELD_TYPES; ++iYield)
-			{
-				if (GC.getYieldInfo((YieldTypes) iYield).isCargo())
-				{
-					int iYieldNeeded = GET_PLAYER(pCity->getOwnerINLINE()).getYieldProductionNeeded(eConstructBuilding, (YieldTypes) iYield);
-					if (iYieldNeeded > pCity->getYieldStored((YieldTypes) iYield))
-					{
-						if (!szRequires.empty())
-						{
-							szRequires += L", ";
-						}
-						szRequires += CvWString::format(L"%d %s", iYieldNeeded, GC.getYieldInfo((YieldTypes) iYield).getDescription());
-					}
-				}
-			}
-			if (!szRequires.empty())
-			{
-				szRequires = gDLL->getText("TXT_KEY_POPUP_REQUIRES", szRequires.GetCString());;
-			}
-
-			szBuffer = gDLL->getText("TXT_KEY_POPUP_CANNOT_CONSTRUCT_WORK_NEXT", GC.getBuildingInfo(eConstructBuilding).getTextKeyWide(), pCity->getNameKey(), szRequires.GetCString());
-		}
-		szArtFilename = GC.getBuildingInfo(eConstructBuilding).getButton();
-	}
-	else
-	{
-		szBuffer = gDLL->getText("TXT_KEY_POPUP_WHAT_TO_BUILD", pCity->getNameKey());
-		szArtFilename = ARTFILEMGR.getInterfaceArtInfo("INTERFACE_POPUPBUTTON_PRODUCTION")->getPath();
-	}
-
 	gDLL->getInterfaceIFace()->popupSetHeaderString(pPopup, szBuffer, DLL_FONT_LEFT_JUSTIFY);
 
 	pyCity = new CyCity(pCity);
@@ -1945,6 +3351,18 @@ bool CvDLLButtonPopup::launchProductionPopup(CvPopup* pPopup, CvPopupInfo &info)
 		iExamineCityID = std::max(iExamineCityID, GC.getNumBuildingInfos());
 
 		gDLL->getInterfaceIFace()->popupAddGenericButton(pPopup, gDLL->getText("TXT_KEY_POPUP_EXAMINE_CITY").c_str(), ARTFILEMGR.getInterfaceArtInfo("INTERFACE_BUTTONS_CITYSELECTION")->getPath(), iExamineCityID, WIDGET_GENERAL, -1, -1, true, POPUP_LAYOUT_STRETCH, DLL_FONT_LEFT_JUSTIFY);
+
+		// WTP: buy the missing materials of the project that cannot be continued with gold (the prices of the hurry of the city screen);
+		// the project is put back on the order queue and the materials are bought
+		if (!bFinish && (eTrainUnit != NO_UNIT || eConstructBuilding != NO_BUILDING))
+		{
+			bool bBuyPossible = false;
+			const int iBuyPrice = pCity->getBuyMissingYieldsPrice(eTrainUnit, eConstructBuilding, bBuyPossible);
+			if (bBuyPossible && iBuyPrice > 0 && GET_PLAYER(pCity->getOwnerINLINE()).getGold() >= iBuyPrice)
+			{
+				gDLL->getInterfaceIFace()->popupAddGenericButton(pPopup, gDLL->getText("TXT_KEY_POPUP_BUY_MISSING_YIELDS", iBuyPrice).c_str(), ARTFILEMGR.getInterfaceArtInfo("INTERFACE_BUTTONS_CITYSELECTION")->getPath(), iExamineCityID + 1, WIDGET_GENERAL, -1, -1, true, POPUP_LAYOUT_STRETCH, DLL_FONT_LEFT_JUSTIFY);
+			}
+		}
 	}
 
 	UnitTypes eProductionUnit = pCity->getProductionUnit();
@@ -2055,95 +3473,17 @@ bool CvDLLButtonPopup::launchProductionPopup(CvPopup* pPopup, CvPopupInfo &info)
 		return (false);
 	}
 
-	CvWStringBuffer szExtraBuilds;
-	bool bFirst = true;
-	for (UnitClassTypes eUnitClass = FIRST_UNITCLASS; eUnitClass < NUM_UNITCLASS_TYPES; ++eUnitClass)
+	const CvWString szCannotBuild = getProductionCannotBuildText(*pCity);
+	if (!szCannotBuild.empty())
 	{
-		UnitTypes eLoopUnit = GC.getCivilizationInfo(pCity->getCivilizationType()).getCivilizationUnits(eUnitClass);
-		if (eLoopUnit != NO_UNIT)
-		{
-			if (pCity->canTrain(eLoopUnit, false, true) && !pCity->canTrain(eLoopUnit))
-			{
-				if (bFirst)
-				{
-					bFirst = false;
-				}
-				else
-				{
-					szExtraBuilds.append(L", ");
-				}
-				szExtraBuilds.append(GC.getUnitInfo(eLoopUnit).getDescription());
-
-				for (YieldTypes eYield = FIRST_YIELD; eYield < NUM_YIELD_TYPES; ++eYield)
-				{
-					if (GC.getYieldInfo(eYield).isCargo())
-					{
-						int iNeeded = pCity->getYieldProductionNeeded(eLoopUnit, eYield) - pCity->getYieldStored(eYield);
-						if (iNeeded > 0)
-						{
-							szExtraBuilds.append(CvWString::format(L" (%d%c)", iNeeded, GC.getYieldInfo(eYield).getChar()));
-						}
-					}
-				}
-			}
-		}
-	}
-	for (BuildingClassTypes eBuildingClass = FIRST_BUILDINGCLASS; eBuildingClass < NUM_BUILDINGCLASS_TYPES; ++eBuildingClass)
-	{
-		BuildingTypes eLoopBuilding = GC.getCivilizationInfo(pCity->getCivilizationType()).getCivilizationBuildings(eBuildingClass);
-		if (eLoopBuilding != NO_BUILDING)
-		{
-			if (pCity->canConstruct(eLoopBuilding, false, true) && !pCity->canConstruct(eLoopBuilding))
-			{
-				if (bFirst)
-				{
-					bFirst = false;
-				}
-				else
-				{
-					szExtraBuilds.append(L", ");
-				}
-				szExtraBuilds.append(GC.getBuildingInfo(eLoopBuilding).getDescription());
-				for (YieldTypes eYield = FIRST_YIELD; eYield < NUM_YIELD_TYPES; ++eYield)
-				{
-					if (GC.getYieldInfo(eYield).isCargo())
-					{
-						int iNeeded = pCity->getYieldProductionNeeded(eLoopBuilding, eYield) - pCity->getYieldStored(eYield);
-						if (iNeeded > 0)
-						{
-							szExtraBuilds.append(CvWString::format(L" (%d%c)", iNeeded, GC.getYieldInfo(eYield).getChar()));
-						}
-					}
-				}
-			}
-		}
-	}
-
-	if (!szExtraBuilds.isEmpty())
-	{
-		gDLL->getInterfaceIFace()->popupSetBodyString(pPopup, gDLL->getText("TXT_KEY_POPUP_CANNOT_BUILD") + szExtraBuilds.getCString(), DLL_FONT_LEFT_JUSTIFY);
+		gDLL->getInterfaceIFace()->popupSetBodyString(pPopup, szCannotBuild, DLL_FONT_LEFT_JUSTIFY);
 	}
 
 	gDLL->getInterfaceIFace()->popupSetPopupType(pPopup, POPUPEVENT_PRODUCTION, szArtFilename);
 
 	gDLL->getInterfaceIFace()->popupLaunch(pPopup, false, POPUPSTATE_MINIMIZED, 252);
 
-	switch (info.getData2())
-	{
-	case ORDER_TRAIN:
-		//Androrc UnitArtStyles
-//		gDLL->getInterfaceIFace()->playGeneralSound(GC.getUnitInfo((UnitTypes)info.getData3()).getArtInfo(0, NO_PROFESSION)->getTrainSound());
-		gDLL->getInterfaceIFace()->playGeneralSound(GC.getUnitInfo((UnitTypes)info.getData3()).getUnitArtStylesArtInfo(0, NO_PROFESSION, GC.getCivilizationInfo(GET_PLAYER(GC.getGameINLINE().getActivePlayer()).getCivilizationType()).getUnitArtStyleType())->getTrainSound());
-		//Androrc End
-		break;
-
-	case ORDER_CONSTRUCT:
-		gDLL->getInterfaceIFace()->playGeneralSound(GC.getBuildingInfo((BuildingTypes)info.getData3()).getConstructSound());
-		break;
-
-	default:
-		break;
-	}
+	wtpPlayProductionSound(info);
 
 	return (true);
 }
@@ -2341,6 +3681,295 @@ static int countOpenProfessionSlots(const CvPlayer& kPlayer, ProfessionTypes ePr
 	return iOpen;
 }
 
+namespace WtpProfessionBatch
+{
+	// the profession Colonist (the plain colonist that has no specialty)
+	static bool wtpIsColonistProfession(ProfessionTypes eProfession)
+	{
+		return eProfession != NO_PROFESSION && strcmp(GC.getProfessionInfo(eProfession).getType(), "PROFESSION_COLONIST") == 0;
+	}
+
+	// the units that are still to be asked for
+	static std::vector<int> s_aRemaining;
+	// the units that were handled or are asked for just now: their own (queued) Change profession commands of the same click must not open popups
+	// (kept only for a few seconds, then a new click on the button works for them again)
+	static std::vector<int> s_aGuard;
+	static clock_t s_iGuardTime = 0;
+	static const clock_t GUARD_TICKS = 5 * CLOCKS_PER_SEC;
+
+	void begin(const std::vector<int>& aOtherUnits)
+	{
+		s_aRemaining = aOtherUnits;
+		s_aGuard.clear();
+		s_iGuardTime = clock();
+	}
+
+	bool isWaiting(int iUnitId)
+	{
+		if (std::find(s_aRemaining.begin(), s_aRemaining.end(), iUnitId) != s_aRemaining.end())
+		{
+			return true;
+		}
+		return (clock() - s_iGuardTime < GUARD_TICKS) && std::find(s_aGuard.begin(), s_aGuard.end(), iUnitId) != s_aGuard.end();
+	}
+
+	void end()
+	{
+		s_aRemaining.clear();
+		s_aGuard.clear();
+	}
+
+	void apply(int iCityId, int iPopupUnitId, ProfessionTypes eProfession, int iFlag, bool bShift)
+	{
+		const PlayerTypes ePlayer = GC.getGameINLINE().getActivePlayer();
+		std::vector<int> aRest;
+		aRest.swap(s_aRemaining);
+		CvCity* const pCity = (ePlayer != NO_PLAYER) ? GET_PLAYER(ePlayer).getCity(iCityId) : NULL;
+		bool bAllOfKind = false;
+		if (bShift && aRest.empty() && pCity != NULL)
+		{
+			bAllOfKind = true;
+			// only the unit of the popup was selected: with the shift key all units of the plot of the same kind follow it. Only colonists count (the profession
+			// Colonist, "Colonist (Free Colonist)"), and the unit type in the brackets (Free Colonist, Converted Native, ...) must be the same
+			const CvUnit* const pPopupUnit = GET_PLAYER(ePlayer).getUnit(iPopupUnitId);
+			CvPlot* const pPlot = pCity->plot();
+			if (pPopupUnit != NULL && pPopupUnit->plot() == pPlot && wtpIsColonistProfession(pPopupUnit->getProfession()))
+			{
+				CLLNode<IDInfo>* pNode = pPlot->headUnitNode();
+				while (pNode != NULL)
+				{
+					const CvUnit* const pLoop = ::getUnit(pNode->m_data);
+					pNode = pPlot->nextUnitNode(pNode);
+					if (pLoop != NULL && pLoop->getID() != iPopupUnitId && pLoop->getOwnerINLINE() == ePlayer && pLoop->getUnitType() == pPopupUnit->getUnitType()
+						&& wtpIsColonistProfession(pLoop->getProfession()))
+					{
+						aRest.push_back(pLoop->getID());
+					}
+				}
+			}
+		}
+		if (pCity == NULL || aRest.empty() || eProfession == NO_PROFESSION)
+		{
+			return;
+		}
+		const CvProfessionInfo& kProfession = GC.getProfessionInfo(eProfession);
+		// the free places of the colony for the profession (the commands of this group are not executed yet, so they are counted here)
+		const bool bLimited = kProfession.isCitizen();
+		int iFreePlots = 0;
+		int iFreeBuilding = 0;
+		if (bLimited)
+		{
+			if (kProfession.isWorkPlot())
+			{
+				iFreePlots = pCity->getNumAvailableWorkPlots();
+			}
+			else
+			{
+				for (BuildingTypes eBuilding = FIRST_BUILDING; eBuilding < NUM_BUILDING_TYPES; ++eBuilding)
+				{
+					if (GC.getBuildingInfo(eBuilding).getSpecialBuildingType() == kProfession.getSpecialBuilding() && pCity->isHasBuilding(eBuilding))
+					{
+						iFreeBuilding += GC.getBuildingInfo(eBuilding).getMaxWorkers();
+					}
+				}
+				for (int i = 0; i < pCity->getPopulation(); ++i)
+				{
+					const CvUnit* const pWorker = pCity->getPopulationUnitByIndex(i);
+					if (pWorker != NULL && pWorker->getProfession() != NO_PROFESSION && GC.getProfessionInfo(pWorker->getProfession()).getSpecialBuilding() == kProfession.getSpecialBuilding())
+					{
+						--iFreeBuilding;
+					}
+				}
+			}
+		}
+		// the unit of the popup takes its place first, the others follow in the order of the selection
+		std::vector<int> aOrder;
+		aOrder.push_back(iPopupUnitId);
+		aOrder.insert(aOrder.end(), aRest.begin(), aRest.end());
+		s_aGuard.insert(s_aGuard.end(), aOrder.begin(), aOrder.end());
+		s_iGuardTime = clock();
+		std::vector<int> aLeft;
+		for (size_t i = 0; i < aOrder.size(); ++i)
+		{
+			CvUnit* const pUnit = GET_PLAYER(ePlayer).getUnit(aOrder[i]);
+			if (pUnit == NULL || pUnit->getProfession() == NO_PROFESSION || pUnit->plot() != pCity->plot())
+			{
+				continue;
+			}
+			bool bTakesPlace = true;
+			if (bLimited)
+			{
+				if (kProfession.isWorkPlot())
+				{
+					if (!pCity->isUnitWorkingAnyPlot(pUnit))
+					{
+						bTakesPlace = (iFreePlots > 0);
+						if (bTakesPlace)
+						{
+							--iFreePlots;
+						}
+					}
+				}
+				else if (pUnit->getProfession() == NO_PROFESSION || GC.getProfessionInfo(pUnit->getProfession()).getSpecialBuilding() != kProfession.getSpecialBuilding())
+				{
+					bTakesPlace = (iFreeBuilding > 0);
+					if (bTakesPlace)
+					{
+						--iFreeBuilding;
+					}
+				}
+			}
+			if (i == 0)
+			{
+				continue; // (the command for the unit of the popup is sent by the caller)
+			}
+			if (pUnit->getProfession() == eProfession)
+			{
+				continue; // (already has it)
+			}
+			if (bTakesPlace && pUnit->canHaveProfession(eProfession, true, pCity->plot()))
+			{
+				gDLL->sendDoCommand(pUnit->getID(), COMMAND_PROFESSION, eProfession, -1, false);
+			}
+			else
+			{
+				aLeft.push_back(pUnit->getID());
+			}
+		}
+		if (!aLeft.empty() && !bAllOfKind)
+		{
+			// the profession is full (or not possible for them): the popup asks again for the rest (not for the units that the shift key took along: they just stay)
+			const int iNext = aLeft[0];
+			aLeft.erase(aLeft.begin());
+			s_aRemaining = aLeft;
+			CvPopupInfo* const pInfo = new CvPopupInfo(BUTTONPOPUP_CHOOSE_PROFESSION, iCityId, iNext, iFlag);
+			gDLL->getInterfaceIFace()->addPopup(pInfo, ePlayer, true, true);
+		}
+	}
+}
+
+namespace WtpDeferredEducation
+{
+	static std::vector<std::pair<int, int> >& pending()
+	{
+		static std::vector<std::pair<int, int> > aPending;
+		return aPending;
+	}
+	void add(int iCityId, int iUnitId)
+	{
+		const std::pair<int, int> kEntry(iCityId, iUnitId);
+		if (std::find(pending().begin(), pending().end(), kEntry) == pending().end())
+		{
+			pending().push_back(kEntry);
+		}
+	}
+	bool relaunch()
+	{
+		// the popups opened by the last call are still open: the turn waits for them
+		static bool s_bWaiting = false;
+		if (s_bWaiting)
+		{
+			if (gDLL->getInterfaceIFace()->isPopupUp() || gDLL->getInterfaceIFace()->isPopupQueued())
+			{
+				return true;
+			}
+			s_bWaiting = false;
+		}
+		if (pending().empty())
+		{
+			return false;
+		}
+		const PlayerTypes ePlayer = GC.getGameINLINE().getActivePlayer();
+		CvPlayer& kPlayer = GET_PLAYER(ePlayer);
+		std::vector<std::pair<int, int> > aEntries;
+		aEntries.swap(pending());
+		bool bLaunched = false;
+		for (size_t i = 0; i < aEntries.size(); ++i)
+		{
+			CvCity* pCity = kPlayer.getCity(aEntries[i].first);
+			CvUnit* pUnit = (pCity != NULL) ? pCity->getPopulationUnitById(aEntries[i].second) : NULL;
+			// the student must still wait for its specialty
+			if (pUnit != NULL && kPlayer.getPopulationUnitCity(pUnit->getID()) == pCity && pUnit->getYieldStored() >= pCity->educationThreshold())
+			{
+				CvPopupInfo* pInfo = new CvPopupInfo(BUTTONPOPUP_CHOOSE_EDUCATION, aEntries[i].first, aEntries[i].second);
+				gDLL->getInterfaceIFace()->addPopup(pInfo, ePlayer, false, true);
+				bLaunched = true;
+			}
+		}
+		s_bWaiting = bLaunched;
+		return bLaunched;
+	}
+}
+
+namespace WtpBuyMaterialsPanel
+{
+	bool relaunch()
+	{
+		static bool s_bWaiting = false;
+		static int s_iTurn = -1;
+		static std::vector<int> s_aiAsked; // the cities that were asked in this turn
+		if (s_bWaiting)
+		{
+			if (gDLL->getInterfaceIFace()->isPopupUp() || gDLL->getInterfaceIFace()->isPopupQueued())
+			{
+				return true;
+			}
+			s_bWaiting = false;
+		}
+		if (s_iTurn != GC.getGameINLINE().getGameTurn())
+		{
+			s_iTurn = GC.getGameINLINE().getGameTurn();
+			s_aiAsked.clear();
+		}
+		const PlayerTypes ePlayer = GC.getGameINLINE().getActivePlayer();
+		CvPlayer& kPlayer = GET_PLAYER(ePlayer);
+		bool bLaunched = false;
+		int iLoop;
+		for (CvCity* pCity = kPlayer.firstCity(&iLoop); pCity != NULL; pCity = kPlayer.nextCity(&iLoop))
+		{
+			if (std::find(s_aiAsked.begin(), s_aiAsked.end(), pCity->getID()) != s_aiAsked.end())
+			{
+				continue;
+			}
+			if (pCity->isBuyMaterialsPanelWanted())
+			{
+				s_aiAsked.push_back(pCity->getID());
+				CvPopupInfo* pInfo = new CvPopupInfo(BUTTONPOPUP_CHOOSEPRODUCTION, pCity->getID(), WTP_BUY_MATERIALS_POPUP);
+				gDLL->getInterfaceIFace()->addPopup(pInfo, ePlayer, false, true);
+				bLaunched = true;
+			}
+		}
+		s_bWaiting = bLaunched;
+		return bLaunched;
+	}
+}
+
+// the one exception of the alphabetical order: the Veteran Infantry is always the first entry (if it is in the list)
+static bool wtpIsVeteranInfantry(UnitTypes eUnit)
+{
+	return eUnit != NO_UNIT && strcmp(GC.getUnitInfo(eUnit).getType(), "UNIT_VETERAN_INFANTRY") == 0;
+}
+
+static bool wtpEducationEntryLess(const WtpEducationEntry& kA, const WtpEducationEntry& kB)
+{
+	const bool bVeteranA = wtpIsVeteranInfantry(kA.eUnit);
+	const bool bVeteranB = wtpIsVeteranInfantry(kB.eUnit);
+	if (bVeteranA != bVeteranB)
+	{
+		return bVeteranA; // the Veteran Infantry before everything, also before a student
+	}
+	if (kA.bStudent != kB.bStudent)
+	{
+		return kA.bStudent; // a student first
+	}
+	return _wcsicoll(kA.szName.GetCString(), kB.szName.GetCString()) < 0;
+}
+
+void wtpSortEducationEntries(std::vector<WtpEducationEntry>& aEntries)
+{
+	std::stable_sort(aEntries.begin(), aEntries.end(), wtpEducationEntryLess);
+}
+
 bool CvDLLButtonPopup::launchEducationPopup(CvPopup* pPopup, CvPopupInfo &info)
 {
 	CvPlayer& kPlayer = GET_PLAYER(GC.getGameINLINE().getActivePlayer());
@@ -2356,17 +3985,113 @@ bool CvDLLButtonPopup::launchEducationPopup(CvPopup* pPopup, CvPopupInfo &info)
 	{
 		return false;
 	}
+	// WTP: this student got its specialty with the shift key at another popup (its task is not executed yet): no question
+	if (s_aEducatedByShift.erase(std::make_pair(info.getData1(), info.getData2())) > 0)
+	{
+		return false;
+	}
 
 	CvWString szText = gDLL->getText("TXT_KEY_CHOOSE_SPECIALTY", pUnit->getNameOrProfessionKey(), pCity->getNameKey());
+
+	// expert queue: explain why the queued experts couldn't be trained here (only the entries for schools: those bought in Europe
+	// are no business of a school)
+	int iSchoolEntries = 0;
+	for (int i = 0; i < kPlayer.getExpertQueueSize(); ++i)
+	{
+		if (!kPlayer.isExpertQueueEuropeEntry(i))
+		{
+			++iSchoolEntries;
+		}
+	}
+	const bool bExpertQueue = iSchoolEntries > 0;
+	if (bExpertQueue)
+	{
+		szText += NEWLINE;
+		szText += gDLL->getText("TXT_KEY_EXPERT_QUEUE_POPUP_NONE_FITS");
+		const int iMaxLines = 6;
+		int iShown = 0;
+		for (int i = 0; i < kPlayer.getExpertQueueSize() && iShown < iMaxLines; ++i)
+		{
+			if (kPlayer.isExpertQueueEuropeEntry(i))
+			{
+				continue;
+			}
+			++iShown;
+			const CvPlayer::ExpertQueueEntry& kEntry = kPlayer.getExpertQueueEntry(i);
+			const CvCity* pTarget = (kEntry.iCityID != -1) ? kPlayer.getCity(kEntry.iCityID) : NULL;
+			CvWString szReason;
+			switch (pCity->getExpertQueueSkipReason(kEntry.eUnit, kEntry.iCityID, NULL, false, kEntry.iSchoolCity))
+			{
+			case CvCity::EXPERT_QUEUE_OTHER_SCHOOL: szReason = gDLL->getText("TXT_KEY_EXPERT_QUEUE_REASON_SCHOOL"); break;
+			case CvCity::EXPERT_QUEUE_CANNOT_TEACH: szReason = gDLL->getText("TXT_KEY_EXPERT_QUEUE_REASON_CANNOT_TEACH"); break;
+			case CvCity::EXPERT_QUEUE_LEVEL_BLOCKED: szReason = gDLL->getText("TXT_KEY_EXPERT_QUEUE_REASON_LEVEL"); break;
+			case CvCity::EXPERT_QUEUE_TOO_FAR: szReason = gDLL->getText("TXT_KEY_EXPERT_QUEUE_REASON_TOO_FAR"); break;
+			case CvCity::EXPERT_QUEUE_NO_GOLD: szReason = gDLL->getText("TXT_KEY_EXPERT_QUEUE_REASON_GOLD", pCity->getSpecialistTuition(kEntry.eUnit)); break;
+			default: szReason = gDLL->getText("TXT_KEY_EXPERT_QUEUE_REASON_OTHER"); break;
+			}
+			szText += NEWLINE;
+			if (pTarget != NULL)
+			{
+				szText += gDLL->getText("TXT_KEY_EXPERT_QUEUE_POPUP_ENTRY_CITY", GC.getUnitInfo(kEntry.eUnit).getTextKeyWide(), pTarget->getNameKey(), szReason.GetCString());
+			}
+			else
+			{
+				szText += gDLL->getText("TXT_KEY_EXPERT_QUEUE_POPUP_ENTRY", GC.getUnitInfo(kEntry.eUnit).getTextKeyWide(), szReason.GetCString());
+			}
+		}
+		if (iSchoolEntries > iMaxLines)
+		{
+			szText += NEWLINE;
+			szText += gDLL->getText("TXT_KEY_EXPERT_QUEUE_POPUP_MORE", iSchoolEntries - iMaxLines);
+		}
+	}
 	gDLL->getInterfaceIFace()->popupSetHeaderString(pPopup, szText, DLL_FONT_LEFT_JUSTIFY);
 
 	int iNumUnits = 0;
 	UnitTypes eLastUnit = NO_UNIT;
+	// WTP: alphabetical, the Veteran Infantry first of all, then a student (see wtpEducationEntryLess)
+	std::vector<WtpEducationEntry> aSortedUnits;
 	for (UnitTypes eUnitType = FIRST_UNIT; eUnitType < NUM_UNIT_TYPES; ++eUnitType)
 	{
 		CvUnitInfo& kUnit = GC.getUnitInfo(eUnitType);
-		int iPrice = pCity->getSpecialistTuition(eUnitType);
+		const int iPrice = pCity->getSpecialistTuition(eUnitType);
 		if (iPrice >= 0 && iPrice <= kPlayer.getGold())
+		{
+			WtpEducationEntry kEntry;
+			kEntry.szName = kUnit.getDescription();
+			kEntry.eUnit = eUnitType;
+			// a student is a profession (a colony with a free place in a school): a unit that becomes a student is listed first
+			kEntry.bStudent = (strstr(kUnit.getType(), "STUDENT") != NULL);
+			const ProfessionTypes eEducatedProfession = getProfessionForEducatedUnit(eUnitType);
+			if (eEducatedProfession != NO_PROFESSION)
+			{
+				const CvProfessionInfo& kEducatedProfession = GC.getProfessionInfo(eEducatedProfession);
+				for (int iYield = 0; iYield < kEducatedProfession.getNumYieldsProduced(); ++iYield)
+				{
+					if (kEducatedProfession.getYieldsProduced(iYield) == YIELD_EDUCATION)
+					{
+						kEntry.bStudent = true;
+					}
+				}
+			}
+			aSortedUnits.push_back(kEntry);
+		}
+	}
+	wtpSortEducationEntries(aSortedUnits);
+	// WTP (user 2026-12-22): the buttons that are no specialty (the expert queue, examine the settlement, ask again at the end of the turn) are at the beginning of the list,
+	// not behind the many specialties (the popup is only launched below when there is something to choose from)
+	if (bExpertQueue)
+	{
+		gDLL->getInterfaceIFace()->popupAddGenericButton(pPopup, gDLL->getText("TXT_KEY_EXPERT_QUEUE_POPUP_PICK"), ARTFILEMGR.getInterfaceArtInfo("INTERFACE_TEACHER_LIST")->getPath(), GC.getNumUnitInfos() + 2, WIDGET_GENERAL, -1, -1);
+	}
+	gDLL->getInterfaceIFace()->popupAddGenericButton(pPopup, gDLL->getText("TXT_KEY_POPUP_EXAMINE_CITY"), ARTFILEMGR.getInterfaceArtInfo("INTERFACE_BUTTONS_CITYSELECTION")->getPath(), GC.getNumUnitInfos(), WIDGET_GENERAL, -1, -1);
+	// WTP: the popup is closed and opens again when the turn is about to end (CvGame::updateTestEndTurn)
+	gDLL->getInterfaceIFace()->popupAddGenericButton(pPopup, gDLL->getText("TXT_KEY_WTP_EDUCATION_ASK_LATER"), ARTFILEMGR.getInterfaceArtInfo("INTERFACE_BUTTONS_CITYSELECTION")->getPath(), GC.getNumUnitInfos() + 1, WIDGET_GENERAL, -1, -1);
+	for (size_t iSorted = 0; iSorted < aSortedUnits.size(); ++iSorted)
+	{
+		const UnitTypes eUnitType = aSortedUnits[iSorted].eUnit;
+		CvUnitInfo& kUnit = GC.getUnitInfo(eUnitType);
+		const int iPrice = pCity->getSpecialistTuition(eUnitType);
 		{
 			szText.Format(L"%s", kUnit.getDescription());
 			const int iOpenSlots = countOpenProfessionSlots(kPlayer, getProfessionForEducatedUnit(eUnitType));
@@ -2384,7 +4109,8 @@ bool CvDLLButtonPopup::launchEducationPopup(CvPopup* pPopup, CvPopupInfo &info)
 		}
 	}
 
-	if (iNumUnits <= 1)
+	// expert queue: with queued experts waiting, always ask (the player may prefer to wait: the button "Ask again at the end of the turn" below)
+	if (iNumUnits == 0 || (iNumUnits == 1 && !bExpertQueue))
 	{
 		if (iNumUnits == 1)
 		{
@@ -2392,8 +4118,6 @@ bool CvDLLButtonPopup::launchEducationPopup(CvPopup* pPopup, CvPopupInfo &info)
 		}
 		return false;
 	}
-
-	gDLL->getInterfaceIFace()->popupAddGenericButton(pPopup, gDLL->getText("TXT_KEY_POPUP_EXAMINE_CITY"), ARTFILEMGR.getInterfaceArtInfo("INTERFACE_BUTTONS_CITYSELECTION")->getPath(), GC.getNumUnitInfos(), WIDGET_GENERAL, -1, -1);
 
 	gDLL->getInterfaceIFace()->popupLaunch(pPopup, false, POPUPSTATE_MINIMIZED, 252);
 
@@ -3188,6 +4912,29 @@ bool CvDLLButtonPopup::launchFreeColonyPopup(CvPopup* pPopup, CvPopupInfo &info)
 }
 
 
+// WTP: a unit of the purchase list of the European harbour, for sorting
+struct WtpEuropeUnitButton
+{
+	UnitTypes eUnit;
+	int iGroup; // 0 the three first units, 1 specialists, 2 settlers and special people, 3 soldiers, 4 ships without attack, 5 warships, 6 supplies
+	int iFirst; // order within group 0
+	CvWString szName; // the name (sort key within the groups)
+	CvWString szText; // the text of the button
+};
+
+static bool wtpEuropeUnitButtonLess(const WtpEuropeUnitButton& kA, const WtpEuropeUnitButton& kB)
+{
+	if (kA.iGroup != kB.iGroup)
+	{
+		return kA.iGroup < kB.iGroup;
+	}
+	if (kA.iGroup == 0)
+	{
+		return kA.iFirst < kB.iFirst;
+	}
+	return _wcsicoll(kA.szName.GetCString(), kB.szName.GetCString()) < 0;
+}
+
 bool CvDLLButtonPopup::launchPurchaseEuropeUnitPopup(CvPopup* pPopup, CvPopupInfo &info)
 {
 	PlayerTypes ePlayer = GC.getGameINLINE().getActivePlayer();
@@ -3200,7 +4947,12 @@ bool CvDLLButtonPopup::launchPurchaseEuropeUnitPopup(CvPopup* pPopup, CvPopupInf
 	gDLL->getInterfaceIFace()->popupSetBodyString(pPopup, gDLL->getText("TXT_KEY_PURCHASE_EUROPE_UNIT"));
 	gDLL->getInterfaceIFace()->popupAddGenericButton(pPopup, gDLL->getText("TXT_KEY_NEVER_MIND"), ARTFILEMGR.getInterfaceArtInfo("INTERFACE_BUTTONS_CANCEL")->getPath(), GC.getNumUnitInfos(), WIDGET_GENERAL);
 
-	bool bFound = false;
+	// WTP: the list is sorted: first the indentured servant, the free colonist and the hardy pioneer, then in groups, each one alphabetically:
+	// the specialists, the settlers and special people (cost of 2000 and more: preacher, statesman, doctor ...), the soldiers, the ships without attack (transporters), the warships (combat and pirate ships) and the supplies
+	const UnitClassTypes eServantClass = (UnitClassTypes)GC.getInfoTypeForString("UNITCLASS_INDENTURED_SERVANT");
+	const UnitClassTypes eColonistClass = (UnitClassTypes)GC.getInfoTypeForString("UNITCLASS_COLONIST");
+	const UnitClassTypes ePioneerClass = (UnitClassTypes)GC.getInfoTypeForString("UNITCLASS_PIONEER");
+	std::vector<WtpEuropeUnitButton> aButtons;
 	for (UnitClassTypes eUnitClass = FIRST_UNITCLASS; eUnitClass < NUM_UNITCLASS_TYPES; ++eUnitClass)
 	{
 		UnitTypes eUnit = GC.getCivilizationInfo(kPlayer.getCivilizationType()).getCivilizationUnits(eUnitClass);
@@ -3210,16 +4962,61 @@ bool CvDLLButtonPopup::launchPurchaseEuropeUnitPopup(CvPopup* pPopup, CvPopupInf
 			int iCost = kPlayer.getEuropeUnitBuyPrice(eUnit);
 			if (iCost >= 0)
 			{
-				CvWString szText = gDLL->getText("TXT_KEY_EUROPE_UNIT_BUY_PRICE", GC.getUnitInfo(eUnit).getTextKeyWide(), iCost);
-				gDLL->getInterfaceIFace()->popupAddGenericButton(pPopup, szText, kPlayer.getUnitButton(eUnit), eUnit, WIDGET_PEDIA_JUMP_TO_UNIT, eUnit, 1);
-				bFound = true;
+				const CvUnitInfo& kUnitInfo = GC.getUnitInfo(eUnit);
+				WtpEuropeUnitButton kButton;
+				kButton.eUnit = eUnit;
+				kButton.iFirst = 0;
+				kButton.szName = kUnitInfo.getDescription();
+				kButton.szText = gDLL->getText("TXT_KEY_EUROPE_UNIT_BUY_PRICE", kUnitInfo.getTextKeyWide(), iCost);
+				if (eUnitClass == eServantClass)
+				{
+					kButton.iGroup = 0;
+					kButton.iFirst = 0;
+				}
+				else if (eUnitClass == eColonistClass)
+				{
+					kButton.iGroup = 0;
+					kButton.iFirst = 1;
+				}
+				else if (eUnitClass == ePioneerClass)
+				{
+					kButton.iGroup = 0;
+					kButton.iFirst = 2;
+				}
+				else if (kUnitInfo.getDomainType() == DOMAIN_SEA)
+				{
+					const int iShipAI = kUnitInfo.getDefaultUnitAIType();
+					kButton.iGroup = (iShipAI == UNITAI_COMBAT_SEA || iShipAI == UNITAI_PIRATE_SEA) ? 5 : 4;
+				}
+				else if (kUnitInfo.getDomainType() != DOMAIN_LAND)
+				{
+					kButton.iGroup = 6; // the supplies (not a unit that moves)
+				}
+				else if (kUnitInfo.getDefaultUnitAIType() == UNITAI_DEFENSIVE || kUnitInfo.getDefaultUnitAIType() == UNITAI_OFFENSIVE)
+				{
+					kButton.iGroup = 3;
+				}
+				else if (kUnitInfo.getDefaultUnitAIType() == UNITAI_SETTLER || std::abs(kUnitInfo.getEuropeCost()) >= 2000)
+				{
+					kButton.iGroup = 2;
+				}
+				else
+				{
+					kButton.iGroup = 1;
+				}
+				aButtons.push_back(kButton);
 			}
 		}
 	}
 
-	if (!bFound)
+	if (aButtons.empty())
 	{
 		return false;
+	}
+	std::stable_sort(aButtons.begin(), aButtons.end(), wtpEuropeUnitButtonLess);
+	for (size_t i = 0; i < aButtons.size(); ++i)
+	{
+		gDLL->getInterfaceIFace()->popupAddGenericButton(pPopup, aButtons[i].szText, kPlayer.getUnitButton(aButtons[i].eUnit), aButtons[i].eUnit, WIDGET_PEDIA_JUMP_TO_UNIT, aButtons[i].eUnit, 1);
 	}
 
 	gDLL->getInterfaceIFace()->popupLaunch(pPopup, false, POPUPSTATE_IMMEDIATE);
@@ -3261,6 +5058,53 @@ bool CvDLLButtonPopup::launchFoundingFatherPopup(CvPopup* pPopup, CvPopupInfo &i
 	return true;
 }
 
+// WTP: a button of the profession popup, for sorting
+struct WtpProfessionButton
+{
+	CvWString szLabel;
+	CvWString szName; // the name of the profession (sort key)
+	ProfessionTypes eProfession;
+	bool bOutside; // outside of the settlement (second block)
+	bool bStudent;
+	bool bUnavailable; // not selectable yet (shown greyed at the bottom with what is missing)
+};
+
+static WtpProfessionButton wtpMakeProfessionButton(const CvProfessionInfo& kProfession, const CvWString& szLabel, ProfessionTypes eProfession, bool bOutside)
+{
+	WtpProfessionButton kButton;
+	kButton.szLabel = szLabel;
+	kButton.szName = kProfession.getDescription();
+	kButton.eProfession = eProfession;
+	kButton.bOutside = bOutside;
+	kButton.bStudent = false;
+	kButton.bUnavailable = false;
+	for (int i = 0; i < kProfession.getNumYieldsProduced(); ++i)
+	{
+		if (kProfession.getYieldsProduced(i) == YIELD_EDUCATION)
+		{
+			kButton.bStudent = true;
+		}
+	}
+	return kButton;
+}
+
+static bool wtpProfessionButtonLess(const WtpProfessionButton& kA, const WtpProfessionButton& kB)
+{
+	if (kA.bUnavailable != kB.bUnavailable)
+	{
+		return kB.bUnavailable; // the professions that are not available yet at the very bottom
+	}
+	if (kA.bOutside != kB.bOutside)
+	{
+		return kB.bOutside; // the professions inside of the settlement first
+	}
+	if (kA.bStudent != kB.bStudent)
+	{
+		return kA.bStudent; // a student on top
+	}
+	return _wcsicoll(kA.szName.GetCString(), kB.szName.GetCString()) < 0;
+}
+
 bool CvDLLButtonPopup::launchChooseProfessionPopup(CvPopup* pPopup, CvPopupInfo& info)
 {
 	// ------------------------------------------------------------------
@@ -3284,6 +5128,10 @@ bool CvDLLButtonPopup::launchChooseProfessionPopup(CvPopup* pPopup, CvPopupInfo&
 	}
 	if (!pUnit) pUnit = GET_PLAYER(ePlayer).getUnit(info.getData2());
 	if (!pUnit || pUnit->getProfession() == NO_PROFESSION) return false;
+
+	// WTP: a unit that is a citizen of the colony (works in it): the greyed professions (not available yet) are the ones of the colony and the ones for outside; any other unit
+	// (garrison, a unit of the plot, in Europe): only the ones for outside of the settlement (scout, soldier, pioneer, ...)
+	const bool bCityUnit = (pCity != NULL && pCity->getPopulationUnitById(info.getData2()) != NULL);
 
 	// Decode filter flags
 	const bool showNon = (info.getData3() == 0);
@@ -3383,14 +5231,33 @@ bool CvDLLButtonPopup::launchChooseProfessionPopup(CvPopup* pPopup, CvPopupInfo&
 	// Main loop over professions
 	// ------------------------------------------------------------------
 	int buttonCount = 0;
+	// WTP: the buttons are collected and sorted: alphabetical, a student first, the professions outside of the settlement as a second block
+	std::vector<WtpProfessionButton> aProfessionButtons;
 	FOREACH_PROFESSION(eLoopProfession, kProfessionInfo)
 	{
 		bool allowCurrent =
 			(eLoopProfession != pUnit->getProfession()) ||
 			showPlot || showBuild;
-		if (!allowCurrent ||
-			!pUnit->canHaveProfession(eLoopProfession, false))
+		if (!allowCurrent)
 			continue;
+		if (!pUnit->canHaveProfession(eLoopProfession, false))
+		{
+			// WTP: a profession that is blocked only by something that can be fulfilled (equipment, free place, gold)
+			// is shown greyed at the bottom with what is missing (not for the plot / building views)
+			CvWString szMissing;
+			// (the greyed ones only: the professions of the colony only for a citizen of the colony in the general view, for any other unit only the ones for outside of
+			// the settlement; what the popup offers anyway is not changed)
+			if (!showPlot && !showBuild && (!kProfessionInfo.isCitizen() || (bCityUnit && !showNon)) && pUnit->getProfessionMissing(eLoopProfession, szMissing))
+			{
+				WtpProfessionButton kButton = wtpMakeProfessionButton(kProfessionInfo, L"", eLoopProfession, false);
+				kButton.bUnavailable = true;
+				// grey text (the same markup as the colored numbers elsewhere in the DLL)
+				kButton.szLabel = CvWString::format(L"<color=128,128,128,255>%s</color>",
+					gDLL->getText("TXT_KEY_WTP_PROF_UNAVAILABLE", kProfessionInfo.getDescription(), szMissing.GetCString()).GetCString());
+				aProfessionButtons.push_back(kButton);
+			}
+			continue;
+		}
 
 		// Citizen professions inside a city
 		if (kProfessionInfo.isCitizen() && pCity)
@@ -3435,11 +5302,7 @@ bool CvDLLButtonPopup::launchChooseProfessionPopup(CvPopup* pPopup, CvPopupInfo&
 						label += CvWString::format(L"(%d/%d %c)",
 							shown, peerMax, ch);
 					}
-					gDLL->getInterfaceIFace()->popupAddGenericButton(
-						pPopup, label,
-						kProfessionInfo.getButton(),
-						eLoopProfession,
-						WIDGET_GENERAL);
+					aProfessionButtons.push_back(wtpMakeProfessionButton(kProfessionInfo, label, eLoopProfession, false));
 				}
 				continue;
 			}
@@ -3483,11 +5346,7 @@ bool CvDLLButtonPopup::launchChooseProfessionPopup(CvPopup* pPopup, CvPopupInfo&
 						label += CvWString::format(L"(%d/%d %c)",
 							shown, peerMax, ch);
 					}
-					gDLL->getInterfaceIFace()->popupAddGenericButton(
-						pPopup, label,
-						kProfessionInfo.getButton(),
-						eLoopProfession,
-						WIDGET_GENERAL);
+					aProfessionButtons.push_back(wtpMakeProfessionButton(kProfessionInfo, label, eLoopProfession, false));
 				}
 			}
 		}
@@ -3510,12 +5369,18 @@ bool CvDLLButtonPopup::launchChooseProfessionPopup(CvPopup* pPopup, CvPopupInfo&
 				txt += gDLL->getText("TXT_KEY_PROFESSION_NON_CITIZEN");
 			}
 			++buttonCount;
-			gDLL->getInterfaceIFace()->popupAddGenericButton(
-				pPopup, txt,
-				kProfessionInfo.getButton(),
-				eLoopProfession,
-				WIDGET_GENERAL);
+			aProfessionButtons.push_back(wtpMakeProfessionButton(kProfessionInfo, txt, eLoopProfession, true));
 		}
+	}
+	std::stable_sort(aProfessionButtons.begin(), aProfessionButtons.end(), wtpProfessionButtonLess);
+	for (size_t iButton = 0; iButton < aProfessionButtons.size(); ++iButton)
+	{
+		gDLL->getInterfaceIFace()->popupAddGenericButton(
+			pPopup, aProfessionButtons[iButton].szLabel,
+			GC.getProfessionInfo(aProfessionButtons[iButton].eProfession).getButton(),
+			// WTP: a button that is not available yet gets an id no profession has: a click on it only closes the popup (see the result handler)
+			aProfessionButtons[iButton].bUnavailable ? GC.getNumProfessionInfos() : aProfessionButtons[iButton].eProfession,
+			WIDGET_GENERAL);
 	}
 
 	// ------------------------------------------------------------------
@@ -3656,6 +5521,21 @@ bool CvDLLButtonPopup::launchYieldImportExportPopup(CvPopup* pPopup, CvPopupInfo
 	{
 		return false;
 	}
+
+	// WTP: the settings are made in an own window (python: wider, with the land / sea checkboxes and the mouse wheel); if it cannot
+	// be opened the popup of the game is used as before
+	{
+		CyArgsList argsList;
+		argsList.add(pCity->getID());
+		argsList.add(info.getOption1() ? 1 : 0);
+		long lOpened = 0;
+		gDLL->getPythonIFace()->callFunction(PYScreensModule, "askTradeRouteSetup", argsList.makeFunctionArgs(), &lOpened);
+		if (lOpened != 0)
+		{
+			return false;
+		}
+	}
+
 	gDLL->getInterfaceIFace()->popupSetBodyString(pPopup, gDLL->getText("TXT_KEY_POPUP_IMPORT_TITLE", pCity->getNameKey()));
 
 	// auto traderoute - start - Nightinggale
@@ -3777,6 +5657,513 @@ bool CvDLLButtonPopup::launchTeacherListPopup(CvPopup* pPopup, CvPopupInfo &info
 	return true;
 }
 // Teacher List - end - Nightinggale
+
+// expert queue - start
+// Education popup -> "select from the expert queue": every queued expert this school can teach and the
+// player can afford, ignoring the school's level and travel limits. data1 = school city, data2 = student.
+bool CvDLLButtonPopup::launchExpertQueuePickPopup(CvPopup* pPopup, CvPopupInfo &info)
+{
+	const PlayerTypes ePlayer = GC.getGameINLINE().getActivePlayer();
+	if (ePlayer == NO_PLAYER)
+	{
+		return false;
+	}
+	const CvPlayer& kPlayer = GET_PLAYER(ePlayer);
+	const CvCity* pCity = kPlayer.getCity(info.getData1());
+	if (pCity == NULL || pCity->getPopulationUnitById(info.getData2()) == NULL)
+	{
+		return false;
+	}
+
+	gDLL->getInterfaceIFace()->popupSetHeaderString(pPopup, gDLL->getText("TXT_KEY_EXPERT_QUEUE_PICK_HEADER", pCity->getNameKey()), DLL_FONT_LEFT_JUSTIFY);
+
+	int iNumOptions = 0;
+	for (int i = 0; i < kPlayer.getExpertQueueSize(); ++i)
+	{
+		const CvPlayer::ExpertQueueEntry& kEntry = kPlayer.getExpertQueueEntry(i);
+		const int iPrice = pCity->getSpecialistTuition(kEntry.eUnit);
+		if (iPrice < 0 || iPrice > kPlayer.getGold() || !kPlayer.isExpertQueueEntryForSchool(i, pCity->getID()))
+		{
+			continue; // (an entry that is bound to the school of another city is not offered here)
+		}
+		const CvUnitInfo& kUnit = GC.getUnitInfo(kEntry.eUnit);
+		CvWString szText = CvWString::format(L"%d. %s", i + 1, kUnit.getDescription());
+		const CvCity* pTarget = (kEntry.iCityID != -1) ? kPlayer.getCity(kEntry.iCityID) : NULL;
+		if (pTarget != NULL)
+		{
+			szText += CvWString::format(L" -> %s", pTarget->getName().GetCString());
+			if (kEntry.eProfession != NO_PROFESSION)
+			{
+				szText += CvWString::format(L" (%s)", GC.getProfessionInfo(kEntry.eProfession).getDescription());
+			}
+		}
+		if (iPrice > 0)
+		{
+			szText += CvWString::format(L" (%d%c)", iPrice, GC.getSymbolID(GOLD_CHAR));
+		}
+		gDLL->getInterfaceIFace()->popupAddGenericButton(pPopup, szText, kUnit.getButton(), kEntry.iID, WIDGET_PEDIA_JUMP_TO_UNIT, kEntry.eUnit, 1, true, POPUP_LAYOUT_STRETCH, DLL_FONT_LEFT_JUSTIFY);
+		++iNumOptions;
+	}
+
+	if (iNumOptions == 0)
+	{
+		gDLL->getInterfaceIFace()->popupSetBodyString(pPopup, gDLL->getText("TXT_KEY_EXPERT_QUEUE_PICK_NONE"));
+	}
+
+	gDLL->getInterfaceIFace()->popupAddGenericButton(pPopup, gDLL->getText("TXT_KEY_EXPERT_QUEUE_PICK_BACK"), ARTFILEMGR.getInterfaceArtInfo("INTERFACE_BUTTONS_CANCEL")->getPath(), MAX_INT, WIDGET_GENERAL, -1, -1);
+	gDLL->getInterfaceIFace()->popupLaunch(pPopup, false, POPUPSTATE_IMMEDIATE);
+	return true;
+}
+
+// Request experts for one job spot of a city: a building (data2) or a field plot (data3).
+// One row per job possible there, with a spinner for how many experts are queued for it.
+// WTP: quick menu of a job (right click on a citizen or a free job spot in the city screen): per expert for the spot "Train" (any school)
+// and "Buy in Europe" (with the price), below a checkbox "Prioritize" (the entry goes to the front of the queue) and "Details..." (the
+// popup with the spinners, CvPopupInfo option 1). Button ID: 2 * key + 1 for Europe, key = profession or NUM_PROFESSION_TYPES + unit (no job).
+static const int EXPERT_QUEUE_DETAILS_BUTTON = 100000;
+static const int EXPERT_QUEUE_PRIORITY_GROUP = 1; // checkbox group of "Prioritize"
+
+// "Weaver: (wool) -> (cloth)": the job without its "(Hemp)"-style suffix, the yields after it tell such jobs apart
+static CvWString getExpertQueueJobText(const CvProfessionInfo& kProfession)
+{
+	CvWString szName = kProfession.getDescription();
+	const std::wstring::size_type iParenthesis = szName.find(L" (");
+	if (iParenthesis != std::wstring::npos && iParenthesis > 0)
+	{
+		szName = szName.substr(0, iParenthesis);
+	}
+	CvWString szText = szName + L":";
+	for (int i = 0; i < kProfession.getNumYieldsConsumed(); ++i)
+	{
+		const YieldTypes eYield = (YieldTypes)kProfession.getYieldsConsumed(i);
+		if (eYield != NO_YIELD)
+		{
+			szText += CvWString::format(L" %c", GC.getYieldInfo(eYield).getChar());
+		}
+	}
+	if (kProfession.getNumYieldsConsumed() > 0)
+	{
+		szText += L" ->";
+	}
+	for (int i = 0; i < kProfession.getNumYieldsProduced(); ++i)
+	{
+		const YieldTypes eYield = (YieldTypes)kProfession.getYieldsProduced(i);
+		if (eYield != NO_YIELD)
+		{
+			szText += CvWString::format(L" %c", GC.getYieldInfo(eYield).getChar());
+		}
+	}
+	return szText;
+}
+
+// The experts the spot can take: (profession, its expert) for the jobs of the spot, (NO_PROFESSION, unit) for the experts without a job
+// of a building (school: soldiers, pioneers, ...; stockade/fort: military experts)
+static void getExpertQueueSpotOptions(const CvPlayer& kPlayer, const CvCity& kCity, BuildingTypes eBuilding, const CvPlot* pPlot, std::vector<std::pair<ProfessionTypes, UnitTypes> >& aOptions)
+{
+	const CvCivilizationInfo& kCiv = GC.getCivilizationInfo(kPlayer.getCivilizationType());
+	std::vector<ProfessionTypes> aeSortedProfessions;
+	getExpertQueueSortedProfessions(kPlayer, aeSortedProfessions);
+	for (uint iSorted = 0; iSorted < aeSortedProfessions.size(); ++iSorted)
+	{
+		const ProfessionTypes eProfession = aeSortedProfessions[iSorted];
+		const CvProfessionInfo& kProfession = GC.getProfessionInfo(eProfession);
+		if (!kProfession.isCitizen() || !kCiv.isValidProfession(eProfession))
+		{
+			continue;
+		}
+		const UnitTypes eExpert = kPlayer.getExpertUnitForProfession(eProfession);
+		if (eExpert == NO_UNIT || !kPlayer.isProfessionValid(eProfession, eExpert) || !kPlayer.isExpertQueueTeachable(eExpert))
+		{
+			continue;
+		}
+		if (pPlot == NULL)
+		{
+			if (kProfession.isWorkPlot() || kProfession.getSpecialBuilding() != GC.getBuildingInfo(eBuilding).getSpecialBuildingType())
+			{
+				continue;
+			}
+		}
+		else
+		{
+			if (!kProfession.isWorkPlot() || kProfession.isWater() != pPlot->isWater() || kProfession.getNumYieldsProduced() <= 0)
+			{
+				continue;
+			}
+			const YieldTypes eYield = (YieldTypes)kProfession.getYieldsProduced(0);
+			if (eYield == NO_YIELD || pPlot->calculatePotentialYield(eYield, kPlayer.getID(), pPlot->getImprovementType(), false, pPlot->getRouteType(), eExpert, true) <= 0)
+			{
+				continue;
+			}
+		}
+		aOptions.push_back(std::make_pair(eProfession, eExpert));
+	}
+	if (pPlot == NULL)
+	{
+		std::vector<UnitTypes> aeSortedUnits;
+		getExpertQueueSortedUnits(aeSortedUnits);
+		for (uint iSorted = 0; iSorted < aeSortedUnits.size(); ++iSorted)
+		{
+			if (kPlayer.isExpertQueueFreeUnitForBuilding(aeSortedUnits[iSorted], eBuilding))
+			{
+				aOptions.push_back(std::make_pair(NO_PROFESSION, aeSortedUnits[iSorted]));
+			}
+		}
+	}
+}
+
+static bool launchExpertQueueQuickMenu(CvPopup* pPopup, CvPopupInfo& info, const CvPlayer& kPlayer, const CvCity& kCity, BuildingTypes eBuilding, const CvPlot* pPlot, int iCityPlot)
+{
+	std::vector<std::pair<ProfessionTypes, UnitTypes> > aOptions;
+	getExpertQueueSpotOptions(kPlayer, kCity, eBuilding, pPlot, aOptions);
+	const bool bEuropeTrade = kPlayer.canTradeWithEurope();
+	for (uint i = 0; i < aOptions.size(); ++i)
+	{
+		const ProfessionTypes eProfession = aOptions[i].first;
+		const UnitTypes eExpert = aOptions[i].second;
+		const int iKey = (eProfession != NO_PROFESSION) ? (int)eProfession : NUM_PROFESSION_TYPES + (int)eExpert;
+		CvWString szText = (eProfession != NO_PROFESSION) ? getExpertQueueJobText(GC.getProfessionInfo(eProfession)) : CvWString(GC.getUnitInfo(eExpert).getDescription());
+		// experts already on their way to this spot (school and Europe)
+		int iQueued = 0;
+		for (int j = 0; j < kPlayer.getExpertQueueSize(); ++j)
+		{
+			const CvPlayer::ExpertQueueEntry& kEntry = kPlayer.getExpertQueueEntry(j);
+			if (kEntry.iCityID == kCity.getID() && (eProfession != NO_PROFESSION ? (kEntry.eProfession == eProfession && kEntry.iCityPlot == ((pPlot != NULL) ? iCityPlot : -1))
+				: (kEntry.eProfession == NO_PROFESSION && kEntry.eUnit == eExpert)))
+			{
+				++iQueued;
+			}
+		}
+		if (iQueued > 0)
+		{
+			szText += L" " + gDLL->getText("TXT_KEY_EXPERT_QUEUE_QUICK_QUEUED", iQueued);
+		}
+		const bool bTrainable = kCity.canTeach(eExpert) || kPlayer.isExpertQueueUnitTrainable(eExpert);
+		// (Europe sells experts for a job only: those without a job are not bought)
+		const int iPrice = (eProfession != NO_PROFESSION && bEuropeTrade) ? kPlayer.getEuropeUnitBuyPrice(eExpert) : -1; // (the price now, with the rise by earlier purchases)
+
+		// one line: [expert icon] [job] [Train] [Buy in Europe (price)]
+		gDLL->getInterfaceIFace()->popupStartHLayout(pPopup, 0);
+		gDLL->getInterfaceIFace()->popupAddGenericButton(pPopup, L"", GC.getUnitInfo(eExpert).getButton(), -1, WIDGET_EXPERT_QUEUE, eExpert, 10 + kCity.getID());
+		gDLL->getInterfaceIFace()->popupSetBodyString(pPopup, (bTrainable || iPrice >= 0) ? szText : gDLL->getText("TXT_KEY_EXPERT_QUEUE_GREY", szText.GetCString()));
+		if (bTrainable)
+		{
+			gDLL->getInterfaceIFace()->popupAddGenericButton(pPopup, gDLL->getText("TXT_KEY_EXPERT_QUEUE_QUICK_TRAIN"), NULL, 2 * iKey, WIDGET_GENERAL, -1, -1);
+		}
+		if (iPrice >= 0)
+		{
+			gDLL->getInterfaceIFace()->popupAddGenericButton(pPopup, gDLL->getText("TXT_KEY_EXPERT_QUEUE_QUICK_BUY", iPrice), NULL, 2 * iKey + 1, WIDGET_GENERAL, -1, -1);
+		}
+		gDLL->getInterfaceIFace()->popupEndLayout(pPopup);
+	}
+	if (aOptions.empty())
+	{
+		gDLL->getInterfaceIFace()->popupSetBodyString(pPopup, gDLL->getText("TXT_KEY_EXPERT_QUEUE_JOB_POPUP_NONE"));
+	}
+	else
+	{
+		gDLL->getInterfaceIFace()->popupCreateCheckBoxes(pPopup, 1, EXPERT_QUEUE_PRIORITY_GROUP);
+		gDLL->getInterfaceIFace()->popupSetCheckBoxText(pPopup, 0, gDLL->getText("TXT_KEY_EXPERT_QUEUE_QUICK_PRIORITIZE"), EXPERT_QUEUE_PRIORITY_GROUP, gDLL->getText("TXT_KEY_EXPERT_QUEUE_QUICK_PRIORITIZE_HELP"));
+	}
+	gDLL->getInterfaceIFace()->popupAddGenericButton(pPopup, gDLL->getText("TXT_KEY_EXPERT_QUEUE_QUICK_DETAILS"), NULL, EXPERT_QUEUE_DETAILS_BUTTON, WIDGET_GENERAL, -1, -1);
+	gDLL->getInterfaceIFace()->popupAddGenericButton(pPopup, gDLL->getText("TXT_KEY_POPUP_CANCEL"), NULL, -1, WIDGET_GENERAL, -1, -1);
+	gDLL->getInterfaceIFace()->popupLaunch(pPopup, false, POPUPSTATE_IMMEDIATE);
+	return true;
+}
+
+// The answer of the quick menu: one entry for the expert clicked (prioritized: at the front), or the popup with the spinners
+static void handleExpertQueueQuickMenu(PopupReturn* pPopupReturn, CvPopupInfo& info)
+{
+	const PlayerTypes ePlayer = GC.getGameINLINE().getActivePlayer();
+	const int iButton = pPopupReturn->getButtonClicked();
+	if (iButton == EXPERT_QUEUE_DETAILS_BUTTON)
+	{
+		CvPopupInfo* pDetails = new CvPopupInfo(BUTTONPOPUP_EXPERT_QUEUE_JOB, info.getData1(), info.getData2(), info.getData3(), 0, true);
+		gDLL->getInterfaceIFace()->addPopup(pDetails, ePlayer, true, true);
+		return;
+	}
+	if (iButton < 0 || iButton >= 2 * (NUM_PROFESSION_TYPES + NUM_UNIT_TYPES))
+	{
+		return;
+	}
+	const bool bEurope = (iButton % 2) == 1;
+	const int iKey = iButton / 2;
+	const bool bFront = (pPopupReturn->getCheckboxBitfield(EXPERT_QUEUE_PRIORITY_GROUP) & 0x01) != 0;
+	const int iFlags = (bEurope ? CvPlayer::EXPERT_QUEUE_EUROPE_FLAG : 0) + (bFront ? CvPlayer::EXPERT_QUEUE_FRONT_FLAG : 0);
+	const int iCityPlot = info.getData3(); // -1 for building jobs
+	if (iKey < NUM_PROFESSION_TYPES)
+	{
+		// iData3 = city plot index + 1 (0 = any spot of the building) plus the flags (see CvPlayer::doAction, PLAYER_ACTION_EXPERT_QUEUE_ADD)
+		gDLL->sendPlayerAction(ePlayer, PLAYER_ACTION_EXPERT_QUEUE_ADD, info.getData1(), iKey, std::max(0, iCityPlot + 1) + iFlags);
+	}
+	else if (!bEurope)
+	{
+		gDLL->sendPlayerAction(ePlayer, PLAYER_ACTION_EXPERT_QUEUE_ADD_FREE, iKey - NUM_PROFESSION_TYPES, info.getData1(), iFlags);
+	}
+}
+
+bool CvDLLButtonPopup::launchExpertQueueJobPopup(CvPopup* pPopup, CvPopupInfo &info)
+{
+	const PlayerTypes ePlayer = GC.getGameINLINE().getActivePlayer();
+	if (ePlayer == NO_PLAYER)
+	{
+		return false;
+	}
+	const CvPlayer& kPlayer = GET_PLAYER(ePlayer);
+	const CvCity* pCity = kPlayer.getCity(info.getData1());
+	if (pCity == NULL || !kPlayer.isHuman())
+	{
+		return false;
+	}
+
+	const BuildingTypes eBuilding = (BuildingTypes)info.getData2();
+	const int iCityPlot = info.getData3();
+	const CvPlot* pPlot = NULL;
+	int iMaxPerJob = 1;
+	CvWString szPlace;
+	if (eBuilding > NO_BUILDING && eBuilding < NUM_BUILDING_TYPES)
+	{
+		iMaxPerJob = std::max(1, GC.getBuildingInfo(eBuilding).getMaxWorkers());
+		szPlace = GC.getBuildingInfo(eBuilding).getDescription();
+	}
+	else if (iCityPlot > CITY_HOME_PLOT && iCityPlot < NUM_CITY_PLOTS)
+	{
+		pPlot = pCity->getCityIndexPlot((CityPlotTypes)iCityPlot);
+		if (pPlot == NULL)
+		{
+			return false;
+		}
+		szPlace = gDLL->getText("TXT_KEY_EXPERT_QUEUE_JOB_POPUP_FIELD");
+	}
+	else
+	{
+		return false;
+	}
+
+	gDLL->getInterfaceIFace()->popupSetHeaderString(pPopup, gDLL->getText("TXT_KEY_EXPERT_QUEUE_JOB_POPUP_HEADER", szPlace.GetCString(), pCity->getNameKey()), DLL_FONT_LEFT_JUSTIFY);
+	// WTP: the right click opens the quick menu; its "Details..." opens this popup with the spinners (option 1)
+	if (!info.getOption1())
+	{
+		return launchExpertQueueQuickMenu(pPopup, info, kPlayer, *pCity, eBuilding, pPlot, iCityPlot);
+	}
+	gDLL->getInterfaceIFace()->popupSetBodyString(pPopup, gDLL->getText("TXT_KEY_EXPERT_QUEUE_JOB_POPUP_BODY"));
+
+	// button at the top: switch between the school of this city and the schools of all cities (the popup opens again, the settings made so far are kept)
+	const bool bEurope = (s_iExpertQueueMode == EXPERT_QUEUE_MODE_EUROPE);
+	const bool bAllSchools = (s_iExpertQueueMode == EXPERT_QUEUE_MODE_ALL);
+	gDLL->getInterfaceIFace()->popupAddGenericButton(pPopup, gDLL->getText(bEurope ? "TXT_KEY_EXPERT_QUEUE_MODE_EUROPE" : (bAllSchools ? "TXT_KEY_EXPERT_QUEUE_MODE_ALL" : "TXT_KEY_EXPERT_QUEUE_MODE_CITY")).c_str(), NULL, EXPERT_QUEUE_TOGGLE_BUTTON, WIDGET_GENERAL, EXPERT_QUEUE_TOGGLE_BUTTON, 0, true, POPUP_LAYOUT_STRETCH, DLL_FONT_CENTER_JUSTIFY);
+
+	// highest number of rows the popup can have: every expert that can be set here (for the highest number of the rank spinners)
+	int iRowBound = 0;
+	for (UnitTypes eBoundUnit = FIRST_UNIT; eBoundUnit < NUM_UNIT_TYPES; ++eBoundUnit)
+	{
+		if (kPlayer.isExpertQueueTeachable(eBoundUnit) && (pCity->canTeach(eBoundUnit) || (bAllSchools && kPlayer.isExpertQueueUnitTrainable(eBoundUnit))))
+		{
+			++iRowBound;
+		}
+	}
+
+	const CvCivilizationInfo& kCiv = GC.getCivilizationInfo(kPlayer.getCivilizationType());
+	int iNumJobs = 0;
+	std::vector<bool> abListed(NUM_UNIT_TYPES, false); // experts of the first section: not offered again below
+	// first section: what this place needs (the jobs that are possible here, at the school / stockade / fort the experts without a job)
+	gDLL->getInterfaceIFace()->popupSetBodyString(pPopup, gDLL->getText("TXT_KEY_EXPERT_QUEUE_SECTION_HERE"));
+	std::vector<ProfessionTypes> aeSortedProfessions;
+	getExpertQueueSortedProfessions(kPlayer, aeSortedProfessions);
+	std::vector<UnitTypes> aeSortedUnits;
+	getExpertQueueSortedUnits(aeSortedUnits);
+	for (uint iSortedProfession = 0; iSortedProfession < aeSortedProfessions.size(); ++iSortedProfession)
+	{
+		const ProfessionTypes eProfession = aeSortedProfessions[iSortedProfession];
+		const CvProfessionInfo& kProfession = GC.getProfessionInfo(eProfession);
+		if (!kProfession.isCitizen() || !kCiv.isValidProfession(eProfession))
+		{
+			continue;
+		}
+		const UnitTypes eExpert = kPlayer.getExpertUnitForProfession(eProfession);
+		if (eExpert == NO_UNIT || !kPlayer.isProfessionValid(eProfession, eExpert))
+		{
+			continue;
+		}
+		if (pPlot == NULL)
+		{
+			if (kProfession.isWorkPlot() || kProfession.getSpecialBuilding() != GC.getBuildingInfo(eBuilding).getSpecialBuildingType())
+			{
+				continue;
+			}
+		}
+		else
+		{
+			if (!kProfession.isWorkPlot() || kProfession.isWater() != pPlot->isWater() || kProfession.getNumYieldsProduced() <= 0)
+			{
+				continue;
+			}
+			const YieldTypes eYield = (YieldTypes)kProfession.getYieldsProduced(0);
+			if (eYield == NO_YIELD || pPlot->calculatePotentialYield(eYield, ePlayer, pPlot->getImprovementType(), false, pPlot->getRouteType(), eExpert, true) <= 0)
+			{
+				continue;
+			}
+		}
+
+		// job name without the "(Hemp)"-style suffix; the yields after it tell such jobs apart
+		CvWString szName = kProfession.getDescription();
+		const std::wstring::size_type iParenthesis = szName.find(L" (");
+		if (iParenthesis != std::wstring::npos && iParenthesis > 0)
+		{
+			szName = szName.substr(0, iParenthesis);
+		}
+		// "Weaver: (wool) -> (cloth)"
+		CvWString szText = szName + L":";
+		for (int i = 0; i < kProfession.getNumYieldsConsumed(); ++i)
+		{
+			const YieldTypes eYield = (YieldTypes)kProfession.getYieldsConsumed(i);
+			if (eYield != NO_YIELD)
+			{
+				szText += CvWString::format(L" %c", GC.getYieldInfo(eYield).getChar());
+			}
+		}
+		if (kProfession.getNumYieldsConsumed() > 0)
+		{
+			szText += L" ->";
+		}
+		for (int i = 0; i < kProfession.getNumYieldsProduced(); ++i)
+		{
+			const YieldTypes eYield = (YieldTypes)kProfession.getYieldsProduced(i);
+			if (eYield != NO_YIELD)
+			{
+				szText += CvWString::format(L" %c", GC.getYieldInfo(eYield).getChar());
+			}
+		}
+
+		const int iQueued = kPlayer.countExpertQueueEntries(pCity->getID(), eProfession, (pPlot != NULL) ? iCityPlot : -1,
+			bEurope ? CvPlayer::EXPERT_QUEUE_SOURCE_EUROPE : CvPlayer::EXPERT_QUEUE_SOURCE_SCHOOL);
+		abListed[eExpert] = true;
+
+		// one line per job: [expert icon] [job: input -> output] [number]. The popup width is fixed,
+		// so the text must stay short (the expert name in front of it made it too long and clipped it).
+		gDLL->getInterfaceIFace()->popupStartHLayout(pPopup, 0);
+		// WIDGET_EXPERT_QUEUE with data2 = 10 + city ID: the tooltip lists the equipment the expert needs for active service and where he can be trained (a click does nothing)
+		gDLL->getInterfaceIFace()->popupAddGenericButton(pPopup, L"", GC.getUnitInfo(eExpert).getButton(), -1, WIDGET_EXPERT_QUEUE, eExpert, 10 + pCity->getID());
+		// Europe: Europe sells the expert (the price in the row)
+		const int iEuropePrice = bEurope && kPlayer.canTradeWithEurope() ? kPlayer.getEuropeUnitBuyPrice(eExpert) : -1; // (the price now, with the rise by earlier purchases)
+		const bool bTrainable = bEurope ? iEuropePrice >= 0 : (pCity->canTeach(eExpert) || (bAllSchools && kPlayer.isExpertQueueUnitTrainable(eExpert)));
+		if (iEuropePrice >= 0)
+		{
+			szText += CvWString::format(L" (%d%c)", iEuropePrice, GC.getSymbolID(GOLD_CHAR));
+		}
+		if (bTrainable || iQueued > 0)
+		{
+			// (a grey row that has experts queued, e.g. set in the mode of all schools, keeps its spinners: they can still be taken back)
+			gDLL->getInterfaceIFace()->popupSetBodyString(pPopup, bTrainable ? szText : gDLL->getText("TXT_KEY_EXPERT_QUEUE_GREY", szText.GetCString()));
+			gDLL->getInterfaceIFace()->popupCreateSpinBox(pPopup, expertQueueCountSpinner(eProfession, NO_UNIT), L"", iQueued, 1, bTrainable ? std::max(iMaxPerJob, iQueued) : iQueued, 0);
+			if (!bEurope) // (Europe: bought in the order of the queue, no rank)
+			{
+				addExpertQueuePrioritySpinner(pPopup, kPlayer, pCity->getID(), eProfession, NO_UNIT, (pPlot != NULL) ? iCityPlot : -1, eExpert, iRowBound, !bAllSchools);
+			}
+		}
+		else
+		{
+			// the school of this city cannot train this expert and none is queued: grey, no spinners (the handler leaves a row without spinners alone)
+			gDLL->getInterfaceIFace()->popupSetBodyString(pPopup, gDLL->getText("TXT_KEY_EXPERT_QUEUE_GREY", szText.GetCString()));
+		}
+		gDLL->getInterfaceIFace()->popupEndLayout(pPopup);
+		++iNumJobs;
+	}
+
+	// school: experts without a job (soldiers, pioneers, scouts, ...); stockade/fort: military experts.
+	// They only get a go-to order to this colony. (Europe: only experts for a job are bought)
+	if (pPlot == NULL && !bEurope)
+	{
+		for (uint iSortedUnit = 0; iSortedUnit < aeSortedUnits.size(); ++iSortedUnit)
+		{
+			const UnitTypes eUnit = aeSortedUnits[iSortedUnit];
+			if (!kPlayer.isExpertQueueFreeUnitForBuilding(eUnit, eBuilding))
+			{
+				continue;
+			}
+			int iQueued = 0;
+			for (int i = 0; i < kPlayer.getExpertQueueSize(); ++i)
+			{
+				const CvPlayer::ExpertQueueEntry& kEntry = kPlayer.getExpertQueueEntry(i);
+				if (kEntry.iCityID == pCity->getID() && kEntry.eProfession == NO_PROFESSION && kEntry.eUnit == eUnit)
+				{
+					++iQueued;
+				}
+			}
+			// one line: [unit icon] [unit name] [number]
+			gDLL->getInterfaceIFace()->popupStartHLayout(pPopup, 0);
+			gDLL->getInterfaceIFace()->popupAddGenericButton(pPopup, L"", GC.getUnitInfo(eUnit).getButton(), -1, WIDGET_EXPERT_QUEUE, eUnit, 10 + pCity->getID());
+			const bool bTrainableFree = (pCity->canTeach(eUnit) || (bAllSchools && kPlayer.isExpertQueueUnitTrainable(eUnit)));
+			if (bTrainableFree || iQueued > 0)
+			{
+				// (spinners stay for queued experts of a grey row, so that they can be taken back)
+				gDLL->getInterfaceIFace()->popupSetBodyString(pPopup, bTrainableFree ? CvWString(GC.getUnitInfo(eUnit).getDescription()) : gDLL->getText("TXT_KEY_EXPERT_QUEUE_GREY", GC.getUnitInfo(eUnit).getDescription()));
+				gDLL->getInterfaceIFace()->popupCreateSpinBox(pPopup, expertQueueCountSpinner(NO_PROFESSION, eUnit), L"", iQueued, 1, bTrainableFree ? std::max(9, iQueued) : iQueued, 0);
+				addExpertQueuePrioritySpinner(pPopup, kPlayer, pCity->getID(), NO_PROFESSION, eUnit, -1, eUnit, iRowBound, !bAllSchools);
+			}
+			else
+			{
+				gDLL->getInterfaceIFace()->popupSetBodyString(pPopup, gDLL->getText("TXT_KEY_EXPERT_QUEUE_GREY", GC.getUnitInfo(eUnit).getDescription()));
+			}
+			gDLL->getInterfaceIFace()->popupEndLayout(pPopup);
+			abListed[eUnit] = true;
+			++iNumJobs;
+		}
+	}
+
+	if (iNumJobs == 0)
+	{
+		gDLL->getInterfaceIFace()->popupSetBodyString(pPopup, gDLL->getText("TXT_KEY_EXPERT_QUEUE_JOB_POPUP_NONE"));
+	}
+
+	// second section: every other expert the school of this city can teach (no fixed job: the expert walks to this colony and the player assigns it);
+	// third section, grey and without a number to set: experts the school of this city cannot teach
+	for (int iSection = 0; iSection < 2 && !bEurope; ++iSection)
+	{
+		const bool bAvailable = (iSection == 0);
+		bool bHeader = false;
+		for (uint iSortedUnit = 0; iSortedUnit < aeSortedUnits.size(); ++iSortedUnit)
+		{
+			const UnitTypes eUnit = aeSortedUnits[iSortedUnit];
+			if (abListed[eUnit] || !kPlayer.isExpertQueueTeachable(eUnit) || (pCity->canTeach(eUnit) || (bAllSchools && kPlayer.isExpertQueueUnitTrainable(eUnit))) != bAvailable)
+			{
+				continue;
+			}
+			if (!bHeader)
+			{
+				gDLL->getInterfaceIFace()->popupSetBodyString(pPopup, gDLL->getText(bAvailable ? (bAllSchools ? "TXT_KEY_EXPERT_QUEUE_SECTION_OTHER_ALL" : "TXT_KEY_EXPERT_QUEUE_SECTION_OTHER") : (bAllSchools ? "TXT_KEY_EXPERT_QUEUE_SECTION_LOCKED_ALL" : "TXT_KEY_EXPERT_QUEUE_SECTION_LOCKED")));
+				bHeader = true;
+			}
+			gDLL->getInterfaceIFace()->popupStartHLayout(pPopup, 0);
+			gDLL->getInterfaceIFace()->popupAddGenericButton(pPopup, L"", GC.getUnitInfo(eUnit).getButton(), -1, WIDGET_EXPERT_QUEUE, eUnit, 10 + pCity->getID());
+			int iQueued = 0;
+			for (int i = 0; i < kPlayer.getExpertQueueSize(); ++i)
+			{
+				const CvPlayer::ExpertQueueEntry& kEntry = kPlayer.getExpertQueueEntry(i);
+				if (kEntry.iCityID == pCity->getID() && kEntry.eProfession == NO_PROFESSION && kEntry.eUnit == eUnit)
+				{
+					++iQueued;
+				}
+			}
+			if (bAvailable || iQueued > 0)
+			{
+				// (spinners stay for queued experts of a grey row, so that they can be taken back)
+				gDLL->getInterfaceIFace()->popupSetBodyString(pPopup, bAvailable ? CvWString(GC.getUnitInfo(eUnit).getDescription()) : gDLL->getText("TXT_KEY_EXPERT_QUEUE_GREY", GC.getUnitInfo(eUnit).getDescription()));
+				gDLL->getInterfaceIFace()->popupCreateSpinBox(pPopup, expertQueueCountSpinner(NO_PROFESSION, eUnit), L"", iQueued, 1, bAvailable ? std::max(9, iQueued) : iQueued, 0);
+				addExpertQueuePrioritySpinner(pPopup, kPlayer, pCity->getID(), NO_PROFESSION, eUnit, -1, eUnit, iRowBound, !bAllSchools);
+			}
+			else
+			{
+				// no spinner: the handler leaves entries without a spinner alone
+				gDLL->getInterfaceIFace()->popupSetBodyString(pPopup, gDLL->getText("TXT_KEY_EXPERT_QUEUE_GREY", GC.getUnitInfo(eUnit).getDescription()));
+			}
+			gDLL->getInterfaceIFace()->popupEndLayout(pPopup);
+		}
+	}
+
+	gDLL->getInterfaceIFace()->popupLaunch(pPopup, true, POPUPSTATE_IMMEDIATE);
+	return true;
+}
+// expert queue - end
 
 // R&R, Robert Surcouf, Custom House Popup-Screen START
 bool CvDLLButtonPopup::launchCustomHousePopup(CvPopup* pPopup, CvPopupInfo &info)
@@ -3989,6 +6376,8 @@ bool CvDLLButtonPopup::launchSelectYieldAmountPopup(CvPopup* pPopup, CvPopupInfo
 	}
 
 	int iMaxAmount = 0;
+	int iFromPlayer = -1; // WTP: diplomacy: the player whose goods are traded
+	bool bPlayerAction = false; // WTP: Europe / Africa / Port Royal: the transfer is a player action, otherwise a command of the unit
 	if ((PlayerActionTypes)info.getData3() == PLAYER_ACTION_SET_DIPLO_YIELD_AMOUNT)
 	{
 		const PlayerTypes eFromPlayer = (PlayerTypes)info.getFlags();
@@ -3998,11 +6387,13 @@ bool CvDLLButtonPopup::launchSelectYieldAmountPopup(CvPopup* pPopup, CvPopupInfo
 		}
 
 		iMaxAmount = GET_PLAYER(eFromPlayer).getTradeYieldAmount(eYield, pUnit);
+		iFromPlayer = (int)eFromPlayer;
 	}
 	else
 	{
 		//R&R, vetiarvind, bug fix for shift-key trading in africa and PR - start
 		UnitTravelStates uts = pUnit->getUnitTravelState();
+		bPlayerAction = (uts == UNIT_TRAVEL_STATE_IN_EUROPE || uts == UNIT_TRAVEL_STATE_IN_AFRICA || uts == UNIT_TRAVEL_STATE_IN_PORT_ROYAL);
 		// WTP, ray, refixing SHIFT-KEY
 		// if (uts != UNIT_TRAVEL_STATE_IN_EUROPE && uts != UNIT_TRAVEL_STATE_IN_AFRICA && uts != UNIT_TRAVEL_STATE_FROM_PORT_ROYAL)
 		if (uts != UNIT_TRAVEL_STATE_IN_EUROPE && uts != UNIT_TRAVEL_STATE_IN_AFRICA && uts != UNIT_TRAVEL_STATE_IN_PORT_ROYAL)
@@ -4022,6 +6413,24 @@ bool CvDLLButtonPopup::launchSelectYieldAmountPopup(CvPopup* pPopup, CvPopupInfo
 	if (iMaxAmount <= 0)
 	{
 		return false;
+	}
+
+	// WTP: the amounts of the transfers and of the diplomacy are asked in an own dialog (python: keys and mouse wheel); if it cannot be
+	// opened the spin box popup of the game is used as before
+	{
+		CyArgsList argsList;
+		argsList.add((int)eYield);
+		argsList.add(pUnit->getID());
+		argsList.add(iMaxAmount);
+		argsList.add(info.getData3());
+		argsList.add(bPlayerAction ? 1 : 0);
+		argsList.add(iFromPlayer);
+		long lOpened = 0;
+		gDLL->getPythonIFace()->callFunction(PYScreensModule, "askYieldAmount", argsList.makeFunctionArgs(), &lOpened);
+		if (lOpened != 0)
+		{
+			return false;
+		}
 	}
 
 	gDLL->getInterfaceIFace()->popupSetBodyString(pPopup, gDLL->getText("TXT_KEY_SELECT_YIELD_POPUP", GC.getYieldInfo(eYield).getTextKeyWide()));
@@ -4150,6 +6559,10 @@ bool CvDLLButtonPopup::launchGotoMenuPopup(CvPopup* pPopup, CvPopupInfo &info)
 
 	gDLL->getInterfaceIFace()->popupSetHeaderString(pPopup, gDLL->getText("TXT_KEY_COMMAND_GOTO_MENU_TITLE"));
 
+	// WTP: the function "Set waypoint..." of the tooltips of the mod is always the first entry (button -5: python takes over the unit)
+	gDLL->getInterfaceIFace()->popupAddGenericButton(pPopup, L"  " + gDLL->getText("TXT_KEY_WTP_TIP_WAYPOINT_SET_ROW"), ARTFILEMGR.getInterfaceArtInfo("INTERFACE_BUTTONS_CITYSELECTION")->getPath(), -5, WIDGET_GENERAL, pUnit->getID(), -1);
+	bValid = true;
+
 	// WTP, Schmiddie, Unit Travel Restrictions - START
 	if (pUnit->getUnitInfo().canSailToEurope() && (pUnit->canCrossOcean(pUnit->plot(), UNIT_TRAVEL_STATE_TO_EUROPE) || pUnit->canAutoCrossOcean(pUnit->plot())))
 	// WTP, Schmiddie, Unit Travel Restrictions - END
@@ -4186,6 +6599,62 @@ bool CvDLLButtonPopup::launchGotoMenuPopup(CvPopup* pPopup, CvPopupInfo &info)
 				const int iPathTurns = alt_finder.GetPathTurns();
 				gDLL->getInterfaceIFace()->popupAddGenericButton(pPopup, L"  " + gDLL->getText("TXT_KEY_COMMAND_GOTO_MENU_SELECTION", pLoopCity->getNameKey(), iPathTurns), ARTFILEMGR.getInterfaceArtInfo("INTERFACE_BUTTONS_CITYSELECTION")->getPath(), pLoopCity->getID(), WIDGET_GENERAL, pUnit->getID(), -1);
 				bValid = true;
+			}
+			else if (wtpGotoMenuUsesTransport(pUnit, pLoopCity->plot()))
+			{
+				// WTP: no way on foot, but the travel automation takes the unit with an automated transport of the player
+				gDLL->getInterfaceIFace()->popupAddGenericButton(pPopup, L"  " + gDLL->getText("TXT_KEY_COMMAND_GOTO_MENU_SELECTION_SHIP", pLoopCity->getNameKey()), ARTFILEMGR.getInterfaceArtInfo("INTERFACE_BUTTONS_CITYSELECTION")->getPath(), pLoopCity->getID(), WIDGET_GENERAL, pUnit->getID(), -1);
+				bValid = true;
+			}
+		}
+	}
+
+	// WTP: the own waypoints (from the Python tooltips; those at own colonies are left out there, the colonies are listed above)
+	{
+		CvWString szWaypoints;
+		CyArgsList argsListWp;
+		argsListWp.add(pUnit->getID());
+		if (gDLL->getPythonIFace()->callFunction(PYScreensModule, "getGotoWaypoints", argsListWp.makeFunctionArgs(), &szWaypoints) && !szWaypoints.empty())
+		{
+			size_t iPos = 0;
+			while (iPos < szWaypoints.length())
+			{
+				size_t iEnd = szWaypoints.find(L'\n', iPos);
+				if (iEnd == CvWString::npos)
+				{
+					iEnd = szWaypoints.length();
+				}
+				const CvWString szLine = szWaypoints.substr(iPos, iEnd - iPos);
+				iPos = iEnd + 1;
+				const size_t iTab1 = szLine.find(L'\t');
+				const size_t iTab2 = (iTab1 == CvWString::npos) ? CvWString::npos : szLine.find(L'\t', iTab1 + 1);
+				if (iTab2 == CvWString::npos)
+				{
+					continue;
+				}
+				const int iWpX = _wtoi(szLine.substr(0, iTab1).c_str());
+				const int iWpY = _wtoi(szLine.substr(iTab1 + 1, iTab2 - iTab1 - 1).c_str());
+				const CvWString szName = szLine.substr(iTab2 + 1);
+				CvPlot* pWpPlot = GC.getMap().plotINLINE(iWpX, iWpY);
+				if (pWpPlot == NULL || pWpPlot == pUnit->plot())
+				{
+					continue;
+				}
+				KmodPathFinder wp_finder;
+				wp_finder.SetSettings(pUnit->getGroup());
+				if (wp_finder.GeneratePath(pWpPlot))
+				{
+					const int iPathTurns = wp_finder.GetPathTurns();
+					// the button number: WP_BUTTON_BASE + x * 1000 + y (the colonies have their number, the other entries are negative)
+					gDLL->getInterfaceIFace()->popupAddGenericButton(pPopup, L"  " + gDLL->getText("TXT_KEY_COMMAND_GOTO_MENU_SELECTION", szName.c_str(), iPathTurns), ARTFILEMGR.getInterfaceArtInfo("INTERFACE_BUTTONS_CITYSELECTION")->getPath(), WP_BUTTON_BASE + iWpX * 1000 + iWpY, WIDGET_GENERAL, pUnit->getID(), -1);
+					bValid = true;
+				}
+				else if (wtpGotoMenuUsesTransport(pUnit, pWpPlot))
+				{
+					// WTP: a waypoint on land without a way on foot: the travel automation takes the unit with an automated transport of the player
+					gDLL->getInterfaceIFace()->popupAddGenericButton(pPopup, L"  " + gDLL->getText("TXT_KEY_COMMAND_GOTO_MENU_SELECTION_SHIP", szName.c_str()), ARTFILEMGR.getInterfaceArtInfo("INTERFACE_BUTTONS_CITYSELECTION")->getPath(), WP_BUTTON_BASE + iWpX * 1000 + iWpY, WIDGET_GENERAL, pUnit->getID(), -1);
+					bValid = true;
+				}
 			}
 		}
 	}
@@ -4239,6 +6708,8 @@ bool CvDLLButtonPopup::launchAssignJobMenuPopup(CvPopup* pPopup, CvPopupInfo &in
 		return false;
 	}
 	gDLL->getInterfaceIFace()->popupSetHeaderString(pPopup, gDLL->getText("TXT_KEY_AUTO_ASSIGN_MENU_TITLE", pUnit->getNameKey()));
+	// WTP (report of a player 2026-12-22): ESC does not close the list, and with up to 12 and more jobs the button at the end has to be scrolled to: so "Never mind" is the first button too
+	gDLL->getInterfaceIFace()->popupAddGenericButton(pPopup, L"  " + gDLL->getText("TXT_KEY_NEVER_MIND"), ARTFILEMGR.getInterfaceArtInfo("INTERFACE_BUTTONS_CANCEL")->getPath(), -1, WIDGET_GENERAL);
 	for (uint i = 0; i < aJobs.size(); ++i)
 	{
 		const CvPlayerAI::HumanJob& kJob = aJobs[i];
@@ -4272,6 +6743,26 @@ bool CvDLLButtonPopup::launchAssignJobMenuPopup(CvPopup* pPopup, CvPopupInfo &in
 		if (eJobYield == YIELD_HAPPINESS)
 		{
 			szJob += gDLL->getText("TXT_KEY_AUTO_ASSIGN_MENU_HAPPINESS", kPlayer.AI_humanPlannedHappiness(*pCity, pUnit));
+		}
+		// expert queue: an expert for this job is planned in a school (the book of the education): the job is still offered. (A job for an
+		// expert bought in Europe is not: he holds it with the job automation.)
+		{
+			const int iJobPlot = (kJob.iX >= 0) ? (int)pCity->getCityPlotIndex(GC.getMap().plotINLINE(kJob.iX, kJob.iY)) : -1;
+			int iPlanned = 0;
+			for (int iEntry = 0; iEntry < kPlayer.getExpertQueueSize(); ++iEntry)
+			{
+				const CvPlayer::ExpertQueueEntry& kEntry = kPlayer.getExpertQueueEntry(iEntry);
+				if (!kPlayer.isExpertQueueEuropeEntry(iEntry) && kEntry.iCityID == kJob.iCityID && kEntry.eProfession == kJob.eProfession
+					&& (kEntry.iCityPlot == -1 || iJobPlot == -1 || kEntry.iCityPlot == iJobPlot))
+				{
+					++iPlanned;
+				}
+			}
+			if (iPlanned > 0)
+			{
+				szJob += CvWString::format(L" %c", GC.getYieldInfo(YIELD_EDUCATION).getChar());
+				szJob += gDLL->getText("TXT_KEY_AUTO_ASSIGN_MENU_EXPERT_PLANNED", iPlanned);
+			}
 		}
 		// WTP (user 2026-10-31): what the job really produces per turn, in front of the job
 		CvWString szOutput;

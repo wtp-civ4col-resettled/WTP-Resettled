@@ -70,6 +70,7 @@ public:
 	int /*ActivityTypes*/ getActivityType();
 	void setActivityType(int /*ActivityTypes*/ eNewValue);
 	int /*AutomateTypes*/ getAutomateType();
+	int getAutomateTurn(); // WTP: the turn the automation was switched on (-1: none or unknown)
 	bool isAutomated();
 	void setAutomateType(int /*AutomateTypes*/ eNewValue);
 	CyPlot* getPathFirstPlot();
@@ -80,6 +81,8 @@ public:
 	bool isAssignedTradeRoute(int iRouteID) const;
 	bool canAssignTradeRoute(int iRouteID, bool bReusePath) const;
 	int getNumUnits();
+	int wtpLastManualMoveX(); // WTP: target of the last order to move of a player (CvSelectionGroup::s_iWtpLastManualMoveX)
+	int wtpLastManualMoveY();
 	void clearMissionQueue();
 	int getLengthMissionQueue();
 	int getMissionType( int iNode );
