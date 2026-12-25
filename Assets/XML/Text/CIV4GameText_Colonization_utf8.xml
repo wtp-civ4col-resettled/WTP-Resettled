@@ -6061,14 +6061,14 @@
 	</TEXT>
 	<TEXT>
 		<Tag>TXT_KEY_WTP_MODVERSION</Tag>
-		<English>WTP Resettled 0.4.2 (WTP 4.3), revision %s1, built %s2</English>
-		<Portuguese>WTP Resettled 0.4.2 (WTP 4.3), revisão %s1, compilado em %s2</Portuguese>
-		<French>WTP Resettled 0.4.2 (WTP 4.3), révision %s1, compilé le %s2</French>
-		<German>WTP Resettled 0.4.2 (WTP 4.3), Revision %s1, gebaut %s2</German>
-		<Italian>WTP Resettled 0.4.2 (WTP 4.3), revisione %s1, compilato il %s2</Italian>
-		<Spanish>WTP Resettled 0.4.2 (WTP 4.3), revisión %s1, compilado el %s2</Spanish>
-		<Russian>WTP Resettled 0.4.2 (WTP 4.3), ревизия %s1, собрано %s2</Russian>
-		<Hungarian>WTP Resettled 0.4.2 (WTP 4.3), revízió: %s1, készült: %s2</Hungarian>
+		<English>WTP Resettled 0.4.3 (WTP 4.3), revision %s1, built %s2</English>
+		<Portuguese>WTP Resettled 0.4.3 (WTP 4.3), revisão %s1, compilado em %s2</Portuguese>
+		<French>WTP Resettled 0.4.3 (WTP 4.3), révision %s1, compilé le %s2</French>
+		<German>WTP Resettled 0.4.3 (WTP 4.3), Revision %s1, gebaut %s2</German>
+		<Italian>WTP Resettled 0.4.3 (WTP 4.3), revisione %s1, compilato il %s2</Italian>
+		<Spanish>WTP Resettled 0.4.3 (WTP 4.3), revisión %s1, compilado el %s2</Spanish>
+		<Russian>WTP Resettled 0.4.3 (WTP 4.3), ревизия %s1, собрано %s2</Russian>
+		<Hungarian>WTP Resettled 0.4.3 (WTP 4.3), revízió: %s1, készült: %s2</Hungarian>
 	</TEXT>
 	<TEXT>
 		<Tag>TXT_KEY_WTP_PROF_UNAVAILABLE</Tag>
